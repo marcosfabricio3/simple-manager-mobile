@@ -1,8 +1,9 @@
 import { encryptionService } from "../../application/services/EncryptionService";
+import { localDayRange } from "../../application/utils/dateKey";
 import { generateId } from "../../application/utils/id";
 import {
-    Appointment,
-    AppointmentWithDetails,
+  Appointment,
+  AppointmentWithDetails,
 } from "../../domain/entities/Appointment";
 import { db } from "../database/database";
 
@@ -39,99 +40,124 @@ interface AppointmentJoinedRow {
   serviceColor?: string;
 }
 
+export type ServiceSelection = string | { serviceId: string; price: number | null };
+
+/** One query for every list: appointments + client + a JSON array of services. */
+const LIST_SELECT = `
+  SELECT
+      a.*,
+      c.name as clientName,
+      c.phone as clientPhone,
+      c.isNew as clientIsNew,
+      IFNULL(
+          (
+              SELECT json_group_array(
+                  json_object(
+                      'id', s.id,
+                      'name', s.name,
+                      'color', s.color,
+                      'price', COALESCE(asPivot.customPrice, s.defaultPrice)
+                  )
+              )
+              FROM appointment_services asPivot
+              JOIN services s ON asPivot.serviceId = s.id
+              WHERE asPivot.appointmentId = a.id
+          ), '[]'
+      ) as servicesJson
+  FROM appointments a
+  JOIN clients c ON a.clientId = c.id
+`;
+
 export class AppointmentRepository {
-  async create(appointment: Appointment, serviceIds: (string | { serviceId: string, price: number | null })[]): Promise<void> {
-    await db.withTransactionAsync(async () => {
-      // 1. Insert Appointment
+  /** Inserts one appointment and its services. The caller owns the transaction. */
+  private async insertOne(
+    appointment: Appointment,
+    services: ServiceSelection[],
+  ): Promise<void> {
+    await db.runAsync(
+      `INSERT INTO appointments (
+          id, clientId, date, durationMinutes, status, paymentStatus, paymentMethod, paymentMethodDetails, isFacturado, notes, seriesId, recurrence, createdAt, updatedAt, isDeleted
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        appointment.id,
+        appointment.clientId,
+        appointment.date,
+        appointment.durationMinutes,
+        appointment.status,
+        appointment.paymentStatus,
+        appointment.paymentMethod || null,
+        appointment.paymentMethodDetails || null,
+        appointment.isFacturado ? 1 : 0,
+        appointment.notes || null,
+        appointment.seriesId,
+        appointment.recurrence,
+        appointment.createdAt,
+        appointment.updatedAt,
+        appointment.isDeleted ? 1 : 0,
+      ],
+    );
+
+    await this.insertServices(appointment.id, services);
+  }
+
+  private async insertServices(
+    appointmentId: string,
+    services: ServiceSelection[],
+  ): Promise<void> {
+    for (const svc of services) {
+      const sId = typeof svc === "string" ? svc : svc.serviceId;
+      const sPrice = typeof svc === "string" ? null : svc.price;
+
       await db.runAsync(
-        `INSERT INTO appointments (
-            id, clientId, date, durationMinutes, status, paymentStatus, paymentMethod, paymentMethodDetails, isFacturado, notes, seriesId, recurrence, createdAt, updatedAt, isDeleted
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          appointment.id,
-          appointment.clientId,
-          appointment.date,
-          appointment.durationMinutes,
-          appointment.status,
-          appointment.paymentStatus,
-          appointment.paymentMethod || null,
-          appointment.paymentMethodDetails || null,
-          appointment.isFacturado ? 1 : 0,
-          appointment.notes || null,
-          appointment.seriesId,
-          appointment.recurrence,
-          appointment.createdAt,
-          appointment.updatedAt,
-          appointment.isDeleted ? 1 : 0,
-        ],
+        `INSERT INTO appointment_services (
+            id, appointmentId, serviceId, customPrice, createdAt
+        ) VALUES (?, ?, ?, ?, ?)`,
+        [generateId(), appointmentId, sId, sPrice, new Date().toISOString()],
       );
+    }
+  }
 
-      // 2. Insert into pivot table `appointment_services`
-      // We need custom UUIDs for the pivot. Expo Crypto shouldn't be here ideally,
-      // but to keep it simple, we generate them via SQL or pass them from the Service layer.
-      // We will pass them dynamically to keep Repositories clean of logic.
+  async create(
+    appointment: Appointment,
+    serviceIds: ServiceSelection[],
+  ): Promise<void> {
+    await db.withTransactionAsync(async () => {
+      await this.insertOne(appointment, serviceIds);
+    });
+  }
 
-      // As we didn't inject IDs for the pivot from the domain for simplicity,
-      // we can rely on SQLite's random hex function or simply JS generation
-      for (const svc of serviceIds) {
-        const pivotId = generateId();
-        const sId = typeof svc === "string" ? svc : svc.serviceId;
-        const sPrice = typeof svc === "string" ? null : svc.price;
-
-        await db.runAsync(
-          `INSERT INTO appointment_services (
-              id, appointmentId, serviceId, customPrice, createdAt
-          ) VALUES (?, ?, ?, ?, ?)`,
-          [
-            pivotId,
-            appointment.id,
-            sId,
-            sPrice,
-            new Date().toISOString(),
-          ],
-        );
+  /** Saves a whole series in ONE transaction: either every date is saved or none. */
+  async createMany(
+    items: { appointment: Appointment; services: ServiceSelection[] }[],
+  ): Promise<void> {
+    await db.withTransactionAsync(async () => {
+      for (const { appointment, services } of items) {
+        await this.insertOne(appointment, services);
       }
     });
   }
 
-  async findUpcoming(): Promise<AppointmentWithDetails[]> {
-    const rows = await db.getAllAsync<AppointmentJoinedRow>(`
-        SELECT 
-            a.*,
-            c.name as clientName,
-            c.phone as clientPhone,
-            c.isNew as clientIsNew,
-            IFNULL(
-                (
-                    SELECT json_group_array(
-                        json_object(
-                            'id', s.id,
-                            'name', s.name,
-                            'color', s.color,
-                            'price', COALESCE(asPivot.customPrice, s.defaultPrice)
-                        )
-                    )
-                    FROM appointment_services asPivot
-                    JOIN services s ON asPivot.serviceId = s.id
-                    WHERE asPivot.appointmentId = a.id
-                ), '[]'
-            ) as servicesJson
-        FROM appointments a
-        JOIN clients c ON a.clientId = c.id
-        WHERE a.isDeleted = 0 
-          AND a.date >= date('now', 'localtime')
-        ORDER BY a.date ASC
-    `);
+  /**
+   * Turns joined rows into appointments. Each distinct encrypted value is
+   * decrypted once, so a client with 50 appointments costs 2 decryptions, not 100.
+   */
+  private async toDetails(
+    rows: AppointmentJoinedRow[],
+  ): Promise<AppointmentWithDetails[]> {
+    const decrypted = new Map<string, Promise<string>>();
+    const decryptOnce = (value: string) => {
+      let result = decrypted.get(value);
+      if (!result) {
+        result = encryptionService.decrypt(value);
+        decrypted.set(value, result);
+      }
+      return result;
+    };
 
     return Promise.all(
       rows.map(async (r): Promise<AppointmentWithDetails> => {
         const services: ServiceJsonRow[] = JSON.parse(r.servicesJson);
         const totalPrice = services.reduce((sum, s) => sum + s.price, 0);
-
-        const decryptedClientName = await encryptionService.decrypt(r.clientName);
-        const decryptedClientPhone = r.clientPhone
-          ? await encryptionService.decrypt(r.clientPhone)
-          : undefined;
 
         return {
           id: r.id,
@@ -146,8 +172,8 @@ export class AppointmentRepository {
           updatedAt: r.updatedAt,
           isDeleted: Boolean(r.isDeleted),
           notes: r.notes,
-          clientName: decryptedClientName,
-          clientPhone: decryptedClientPhone,
+          clientName: await decryptOnce(r.clientName),
+          clientPhone: r.clientPhone ? await decryptOnce(r.clientPhone) : undefined,
           clientIsNew: Boolean(r.clientIsNew),
           seriesId: r.seriesId,
           recurrence: r.recurrence,
@@ -157,6 +183,39 @@ export class AppointmentRepository {
         };
       }),
     );
+  }
+
+  /** Everything from the start of today (local time) onwards. */
+  async findUpcoming(): Promise<AppointmentWithDetails[]> {
+    const rows = await db.getAllAsync<AppointmentJoinedRow>(
+      `${LIST_SELECT}
+        WHERE a.isDeleted = 0
+          AND a.date >= ?
+        ORDER BY a.date ASC`,
+      [localDayRange().start.toISOString()],
+    );
+    return this.toDetails(rows);
+  }
+
+  /** The next pending appointments that have not ended yet, soonest first. */
+  async findUpcomingPending(
+    now: Date,
+    limit: number,
+  ): Promise<AppointmentWithDetails[]> {
+    // No appointment lasts a day, so anything that started over 24h ago has ended.
+    // That bound lets SQLite use the date index instead of reading old history.
+    const earliestStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const rows = await db.getAllAsync<AppointmentJoinedRow>(
+      `${LIST_SELECT}
+        WHERE a.isDeleted = 0
+          AND a.status = 'pending'
+          AND a.date >= ?
+          AND datetime(a.date, '+' || a.durationMinutes || ' minutes') > datetime(?)
+        ORDER BY a.date ASC
+        LIMIT ?`,
+      [earliestStart.toISOString(), now.toISOString(), limit],
+    );
+    return this.toDetails(rows);
   }
 
   async softDelete(id: string) {
@@ -165,216 +224,31 @@ export class AppointmentRepository {
     ]);
   }
 
+  /** Appointments with start in [startDateIso, endDateIso). */
   async findBetweenDates(
     startDateIso: string,
     endDateIso: string,
   ): Promise<AppointmentWithDetails[]> {
     const rows = await db.getAllAsync<AppointmentJoinedRow>(
-      `
-        SELECT 
-            a.*,
-            c.name as clientName,
-            c.phone as clientPhone,
-            c.isNew as clientIsNew,
-            IFNULL(
-                (
-                    SELECT json_group_array(
-                        json_object(
-                            'id', s.id,
-                            'name', s.name,
-                            'color', s.color,
-                            'price', COALESCE(asPivot.customPrice, s.defaultPrice)
-                        )
-                    )
-                    FROM appointment_services asPivot
-                    JOIN services s ON asPivot.serviceId = s.id
-                    WHERE asPivot.appointmentId = a.id
-                ), '[]'
-            ) as servicesJson
-        FROM appointments a
-        JOIN clients c ON a.clientId = c.id
-        WHERE a.isDeleted = 0 
-          AND a.date >= ? 
+      `${LIST_SELECT}
+        WHERE a.isDeleted = 0
+          AND a.date >= ?
           AND a.date < ?
-        ORDER BY a.date ASC
-    `,
+        ORDER BY a.date ASC`,
       [startDateIso, endDateIso],
     );
-
-    return Promise.all(
-      rows.map(async (r): Promise<AppointmentWithDetails> => {
-        const services: ServiceJsonRow[] = JSON.parse(r.servicesJson);
-        const totalPrice = services.reduce((sum, s) => sum + s.price, 0);
-
-        const decryptedClientName = await encryptionService.decrypt(r.clientName);
-        const decryptedClientPhone = r.clientPhone
-          ? await encryptionService.decrypt(r.clientPhone)
-          : undefined;
-
-        return {
-          id: r.id,
-          clientId: r.clientId,
-          date: r.date,
-          durationMinutes: r.durationMinutes,
-          status: r.status,
-          paymentStatus: r.paymentStatus || "unpaid",
-          paymentMethod: r.paymentMethod as any,
-          paymentMethodDetails: r.paymentMethodDetails,
-          createdAt: r.createdAt,
-          updatedAt: r.updatedAt,
-          isDeleted: Boolean(r.isDeleted),
-          notes: r.notes,
-          clientName: decryptedClientName,
-          clientPhone: decryptedClientPhone,
-          clientIsNew: Boolean(r.clientIsNew),
-          seriesId: r.seriesId,
-          recurrence: r.recurrence,
-          isFacturado: Boolean(r.isFacturado),
-          services,
-          totalPrice,
-        };
-      }),
-    );
-  }
-
-  async findToday(): Promise<AppointmentWithDetails[]> {
-    // Uses date() function in SQLite to match local ISO string slices
-    const rows = await db.getAllAsync<AppointmentJoinedRow>(`
-        SELECT 
-            a.*,
-            c.name as clientName,
-            c.phone as clientPhone,
-            c.isNew as clientIsNew,
-            IFNULL(
-                (
-                    SELECT json_group_array(
-                        json_object(
-                            'id', s.id,
-                            'name', s.name,
-                            'color', s.color,
-                            'price', COALESCE(asPivot.customPrice, s.defaultPrice)
-                        )
-                    )
-                    FROM appointment_services asPivot
-                    JOIN services s ON asPivot.serviceId = s.id
-                    WHERE asPivot.appointmentId = a.id
-                ), '[]'
-            ) as servicesJson
-        FROM appointments a
-        JOIN clients c ON a.clientId = c.id
-        WHERE a.isDeleted = 0 
-          AND date(a.date) = date('now', 'localtime')
-        ORDER BY a.date ASC
-    `);
-
-    return Promise.all(
-      rows.map(async (r): Promise<AppointmentWithDetails> => {
-        const services: ServiceJsonRow[] = JSON.parse(r.servicesJson);
-        const totalPrice = services.reduce((sum, s) => sum + s.price, 0);
-
-        const decryptedClientName = await encryptionService.decrypt(r.clientName);
-        const decryptedClientPhone = r.clientPhone
-          ? await encryptionService.decrypt(r.clientPhone)
-          : undefined;
-
-        return {
-          id: r.id,
-          clientId: r.clientId,
-          date: r.date,
-          durationMinutes: r.durationMinutes,
-          status: r.status,
-          paymentStatus: r.paymentStatus || "unpaid",
-          paymentMethod: r.paymentMethod as any,
-          paymentMethodDetails: r.paymentMethodDetails,
-          createdAt: r.createdAt,
-          updatedAt: r.updatedAt,
-          isDeleted: Boolean(r.isDeleted),
-          notes: r.notes,
-          clientName: decryptedClientName,
-          clientPhone: decryptedClientPhone,
-          clientIsNew: Boolean(r.clientIsNew),
-          seriesId: r.seriesId,
-          recurrence: r.recurrence,
-          isFacturado: Boolean(r.isFacturado),
-          services,
-          totalPrice,
-        };
-      }),
-    );
-  }
-
-  async calculateRevenueToday(): Promise<number> {
-    const todayAppointments = await this.findToday();
-    // Sum all appointment totals
-    return todayAppointments.reduce((sum, appt) => sum + appt.totalPrice, 0);
+    return this.toDetails(rows);
   }
 
   async getClientMetrics(clientId: string) {
     const rows = await db.getAllAsync<AppointmentJoinedRow>(
-      `
-        SELECT 
-            a.*,
-            c.name as clientName,
-            c.phone as clientPhone,
-            c.isNew as clientIsNew,
-            IFNULL(
-                (
-                    SELECT json_group_array(
-                        json_object(
-                            'id', s.id,
-                            'name', s.name,
-                            'color', s.color,
-                            'price', COALESCE(asPivot.customPrice, s.defaultPrice)
-                        )
-                    )
-                    FROM appointment_services asPivot
-                    JOIN services s ON asPivot.serviceId = s.id
-                    WHERE asPivot.appointmentId = a.id
-                ), '[]'
-            ) as servicesJson
-        FROM appointments a
-        JOIN clients c ON a.clientId = c.id
-        WHERE a.isDeleted = 0 
+      `${LIST_SELECT}
+        WHERE a.isDeleted = 0
           AND a.clientId = ?
-        ORDER BY a.date DESC
-    `,
+        ORDER BY a.date DESC`,
       [clientId],
     );
-
-    const history = await Promise.all(
-      rows.map(async (r): Promise<AppointmentWithDetails> => {
-        const services: ServiceJsonRow[] = JSON.parse(r.servicesJson);
-        const totalPrice = services.reduce((sum, s) => sum + s.price, 0);
-
-        const decryptedClientName = await encryptionService.decrypt(r.clientName);
-        const decryptedClientPhone = r.clientPhone
-          ? await encryptionService.decrypt(r.clientPhone)
-          : undefined;
-
-        return {
-          id: r.id,
-          clientId: r.clientId,
-          date: r.date,
-          durationMinutes: r.durationMinutes,
-          status: r.status,
-          paymentStatus: r.paymentStatus || "unpaid",
-          paymentMethod: r.paymentMethod as any,
-          paymentMethodDetails: r.paymentMethodDetails,
-          createdAt: r.createdAt,
-          updatedAt: r.updatedAt,
-          isDeleted: Boolean(r.isDeleted),
-          notes: r.notes,
-          clientName: decryptedClientName,
-          clientPhone: decryptedClientPhone,
-          clientIsNew: Boolean(r.clientIsNew),
-          seriesId: r.seriesId,
-          recurrence: r.recurrence,
-          isFacturado: Boolean(r.isFacturado),
-          services,
-          totalPrice,
-        };
-      }),
-    );
+    const history = await this.toDetails(rows);
 
     const totalAppointments = history.filter(
       (h) => h.status !== "cancelled",
@@ -425,7 +299,7 @@ export class AppointmentRepository {
 
   async findById(id: string): Promise<AppointmentWithDetails | null> {
     const rawData = await db.getAllAsync<AppointmentJoinedRow>(
-      `SELECT 
+      `SELECT
         a.*,
         c.name as clientName,
         c.phone as clientPhone,
@@ -493,10 +367,33 @@ export class AppointmentRepository {
     return firstEntry;
   }
 
-  async updatePaymentStatus(id: string, paymentStatus: "paid" | "unpaid", paymentMethod?: string, paymentMethodDetails?: string) {
+  /**
+   * One UPDATE, touching only the payment fields. Services and their prices are
+   * not rewritten. `isFacturado` is only changed when a value is given.
+   */
+  async updatePaymentStatus(
+    id: string,
+    paymentStatus: "paid" | "unpaid",
+    paymentMethod?: string,
+    paymentMethodDetails?: string,
+    isFacturado?: boolean,
+  ) {
     await db.runAsync(
-      `UPDATE appointments SET paymentStatus = ?, paymentMethod = ?, paymentMethodDetails = ? WHERE id = ?`,
-      [paymentStatus, paymentMethod || null, paymentMethodDetails || null, id],
+      `UPDATE appointments
+       SET paymentStatus = ?,
+           paymentMethod = ?,
+           paymentMethodDetails = ?,
+           isFacturado = COALESCE(?, isFacturado),
+           updatedAt = ?
+       WHERE id = ?`,
+      [
+        paymentStatus,
+        paymentMethod || null,
+        paymentMethodDetails || null,
+        isFacturado === undefined ? null : isFacturado ? 1 : 0,
+        new Date().toISOString(),
+        id,
+      ],
     );
   }
 
@@ -510,11 +407,11 @@ export class AppointmentRepository {
     ]);
   }
 
-  async update(appointment: Appointment, serviceIds: (string | { serviceId: string, price: number | null })[]): Promise<void> {
+  async update(appointment: Appointment, serviceIds: ServiceSelection[]): Promise<void> {
     await db.withTransactionAsync(async () => {
       // 1. Update Appointment
       await db.runAsync(
-        `UPDATE appointments 
+        `UPDATE appointments
          SET clientId = ?, date = ?, durationMinutes = ?, status = ?, paymentStatus = ?, paymentMethod = ?, paymentMethodDetails = ?, isFacturado = ?, notes = ?, seriesId = ?, recurrence = ?, updatedAt = ?, isDeleted = ?
          WHERE id = ?`,
         [
@@ -535,23 +432,12 @@ export class AppointmentRepository {
         ],
       );
 
-      // 2. Delete old pivot rows
+      // 2. Replace the services of this appointment
       await db.runAsync(
         `DELETE FROM appointment_services WHERE appointmentId = ?`,
         [appointment.id],
       );
-
-      // 3. Insert new pivot rows
-      for (const svc of serviceIds) {
-        const pivotId = generateId();
-        const sId = typeof svc === "string" ? svc : svc.serviceId;
-        const sPrice = typeof svc === "string" ? null : svc.price;
-
-        await db.runAsync(
-          `INSERT INTO appointment_services (id, appointmentId, serviceId, customPrice, createdAt) VALUES (?, ?, ?, ?, ?)`,
-          [pivotId, appointment.id, sId, sPrice, new Date().toISOString()],
-        );
-      }
+      await this.insertServices(appointment.id, serviceIds);
     });
   }
 }

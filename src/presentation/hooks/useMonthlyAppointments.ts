@@ -8,31 +8,25 @@ export function useMonthlyAppointments() {
     [],
   );
   const [loading, setLoading] = useState(false);
-  const lastLoadedRef = useRef({ year: 0, month: 0 });
+  const lastLoadedKeyRef = useRef("");
 
-  const loadMonth = useCallback(
-    async (year: number, month: number, force = false) => {
-      // Avoid re-fetching if we already have this month in state unless forced
-      if (
-        !force &&
-        lastLoadedRef.current.year === year &&
-        lastLoadedRef.current.month === month
-      ) {
+  // Loads appointments in [start, end). Skips the fetch if the same range
+  // is already in state, unless forced.
+  const loadRange = useCallback(
+    async (start: Date, end: Date, force = false) => {
+      const key = `${start.getTime()}-${end.getTime()}`;
+      if (!force && lastLoadedKeyRef.current === key) {
         return;
       }
 
       try {
         setLoading(true);
-        // Construct start and end dates for the month
-        const startDate = new Date(year, month - 1, 1);
-        const endDate = new Date(year, month, 1); // First day of next month
-
         const data = await serviceManager.listBetweenDates(
-          startDate.toISOString(),
-          endDate.toISOString(),
+          start.toISOString(),
+          end.toISOString(),
         );
 
-        lastLoadedRef.current = { year, month };
+        lastLoadedKeyRef.current = key;
         setAppointments(data);
       } catch (error) {
         console.error(error);
@@ -43,9 +37,20 @@ export function useMonthlyAppointments() {
     [serviceManager],
   );
 
+  const loadMonth = useCallback(
+    (year: number, month: number, force = false) =>
+      loadRange(
+        new Date(year, month - 1, 1),
+        new Date(year, month, 1), // First day of next month
+        force,
+      ),
+    [loadRange],
+  );
+
   return {
     appointments,
     loading,
     loadMonth,
+    loadRange,
   };
 }

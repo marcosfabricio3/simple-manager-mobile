@@ -1,6 +1,7 @@
 import { useToast } from "@/components/context/ToastContext";
 import { Colors } from "@/constants/theme";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
+import { parseOptionalPrice } from "@/src/application/utils/price";
 import { ClientSelector } from "@/src/presentation/components/ClientSelector";
 import { useAppointments } from "@/src/presentation/hooks/useAppointments";
 import { useClients } from "@/src/presentation/hooks/useClients";
@@ -121,13 +122,10 @@ export default function CreateAppointmentScreen() {
         throw new Error(t.appointments.endAfterStart);
       }
 
-      const servicesToSave: SelectedService[] = selectedServices.map((s) => {
-        const customPrice = customPrices[s.id];
-        return {
-          serviceId: s.id,
-          price: customPrice ? parseFloat(customPrice) : null,
-        };
-      });
+      const servicesToSave: SelectedService[] = selectedServices.map((s) => ({
+        serviceId: s.id,
+        price: parseOptionalPrice(customPrices[s.id], t.services.priceInvalid),
+      }));
 
       await createWithExisting(
         selectedClientId,

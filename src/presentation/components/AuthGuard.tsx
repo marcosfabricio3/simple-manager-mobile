@@ -1,10 +1,11 @@
 import { IconSymbol } from "@/components/ui/icon-symbol";
 import { Colors } from "@/constants/theme";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
+import { shouldRelock } from "@/src/presentation/utils/relock";
 import { useI18n } from "@/src/presentation/translations/useI18n";
 import * as LocalAuthentication from "expo-local-authentication";
 import { router, useRootNavigationState } from "expo-router";
-import React, { ReactNode, useEffect, useState, useRef, useCallback } from "react";
+import React, { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   AppState,
@@ -24,26 +25,24 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children }) => {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isChecking, setIsChecking] = useState(true);
   const { t } = useI18n();
-  
+
   const theme = darkMode ? "dark" : "light";
   const colors = Colors[theme];
 
   const isAuthenticating = useRef(false);
-  const appState = useRef(AppState.currentState);
+  // When the app went out of sight; null while it is in front.
+  const leftAt = useRef<number | null>(null);
 
   // Navigation state needed before we can redirect
   const navState = useRootNavigationState();
   const navReady = !!navState?.key;
 
   const authenticate = useCallback(async (isAuto = false) => {
-    if (isAuthenticating.current) {
-        console.log("Auth already in progress, skipping...");
-        return;
-    }
+    if (isAuthenticating.current) return;
 
     try {
       isAuthenticating.current = true;
-      
+
       // Determine security level: 0 (None), 1 (PIN/Pattern/Pass), 2 (Biometric)
       const enrolledLevel = await LocalAuthentication.getEnrolledLevelAsync();
 
@@ -55,7 +54,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children }) => {
 
       // Small delay for automatic trigger to ensure OS is ready
       if (isAuto) {
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await new Promise((resolve) => setTimeout(resolve, 500));
       }
 
       const result = await LocalAuthentication.authenticateAsync({
@@ -64,11 +63,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children }) => {
         disableDeviceFallback: false,
       });
 
-      if (result.success) {
-        setIsAuthenticated(true);
-      } else {
-        setIsAuthenticated(false);
-      }
+      setIsAuthenticated(result.success);
     } catch (error) {
       console.error("Auth error", error);
       if (!isAuto) {
@@ -80,7 +75,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children }) => {
     }
   }, [t.auth.prompt, t.common.error]);
 
-  // Biometric check on mount
+  // Biometric check on mount, and again after a long time away
   useEffect(() => {
     if (!biometricLockEnabled) {
       setIsAuthenticated(true);
@@ -88,23 +83,21 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children }) => {
       return;
     }
 
-    // Initial check
     authenticate();
 
     const subscription = AppState.addEventListener(
       "change",
       (nextAppState: AppStateStatus) => {
-        // Only lock if transitioning from background/inactive to active
-        if (
-          appState.current.match(/inactive|background/) &&
-          nextAppState === "active" &&
-          biometricLockEnabled
-        ) {
-          console.log("App resumed, re-authenticating...");
-          setIsAuthenticated(false);
-          authenticate(true);
+        if (nextAppState === "active") {
+          const mustLock = shouldRelock(leftAt.current, Date.now());
+          leftAt.current = null;
+          if (mustLock) {
+            setIsAuthenticated(false);
+            authenticate(true);
+          }
+        } else if (leftAt.current === null) {
+          leftAt.current = Date.now();
         }
-        appState.current = nextAppState;
       },
     );
 
@@ -114,59 +107,63 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({ children }) => {
   // Onboarding redirect — runs once navigation is ready
   useEffect(() => {
     if (!navReady || isChecking || !isAuthenticated) return;
-    
+
     if (!hasSeenOnboarding) {
       router.replace("/onboarding");
     }
   }, [navReady, isChecking, isAuthenticated, hasSeenOnboarding]);
 
-  // --- Not using biometrics ---
-  if (!biometricLockEnabled) {
-    return <>{children}</>;
-  }
+  const locked = biometricLockEnabled && !isAuthenticated;
 
-  // --- Checking hardware on start ---
-  if (isChecking && !isAuthenticated) {
-    return (
-      <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <Text style={[styles.text, { color: colors.subtext }]}>
-          {t.common.loading}
-        </Text>
+  // The app stays mounted even while locked. Taking it away and putting it
+  // back would throw away whatever the user was typing. The lock screen is
+  // drawn on top instead, and hidden from screen readers underneath.
+  return (
+    <View style={styles.root}>
+      <View
+        style={styles.root}
+        accessibilityElementsHidden={locked}
+        importantForAccessibility={locked ? "no-hide-descendants" : "auto"}
+      >
+        {children}
       </View>
-    );
-  }
 
-  // --- Not authenticated UI (Lock Screen) ---
-  if (!isAuthenticated) {
-    return (
-      <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <IconSymbol name="lock.fill" size={64} color={colors.primary} />
-        <Text style={[styles.title, { color: colors.text }]}>
-          {t.auth.title}
-        </Text>
-        <Text style={[styles.subtitle, { color: colors.subtext }]}>
-          {t.auth.subtitle}
-        </Text>
-        <TouchableOpacity
-          style={[styles.button, { backgroundColor: colors.primary }]}
-          activeOpacity={0.8}
-          onPress={() => authenticate(false)}
-        >
-          <Text style={styles.buttonText}>
-            {t.auth.button}
-          </Text>
-        </TouchableOpacity>
-      </View>
-    );
-  }
-
-  // --- Authenticated ---
-  return <>{children}</>;
+      {locked && (
+        <View style={[styles.lock, { backgroundColor: colors.background }]}>
+          {isChecking ? (
+            <Text style={[styles.text, { color: colors.subtext }]}>
+              {t.common.loading}
+            </Text>
+          ) : (
+            <>
+              <IconSymbol name="lock.fill" size={64} color={colors.primary} />
+              <Text style={[styles.title, { color: colors.text }]}>
+                {t.auth.title}
+              </Text>
+              <Text style={[styles.subtitle, { color: colors.subtext }]}>
+                {t.auth.subtitle}
+              </Text>
+              <TouchableOpacity
+                style={[styles.button, { backgroundColor: colors.primary }]}
+                activeOpacity={0.8}
+                onPress={() => authenticate(false)}
+              >
+                <Text style={styles.buttonText}>{t.auth.button}</Text>
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
+      )}
+    </View>
+  );
 };
 
 const styles = StyleSheet.create({
-  container: {
+  root: {
     flex: 1,
+  },
+  lock: {
+    ...StyleSheet.absoluteFillObject,
     justifyContent: "center",
     alignItems: "center",
     padding: 32,

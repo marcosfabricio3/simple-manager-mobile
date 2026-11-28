@@ -1,9 +1,8 @@
 import { useToast } from "@/components/context/ToastContext";
 import { Colors } from "@/constants/theme";
 import { DatabaseBackupService } from "@/src/application/services/DatabaseBackupService";
-import { PdfReportService } from "@/src/application/services/PdfReportService";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
-import { db } from "@/src/infrastructure/database/database";
+import { DataResetService } from "@/src/application/services/DataResetService";
 import { BillingMethodsModal } from "@/src/presentation/components/BillingMethodsModal";
 import { PassphraseModal } from "@/src/presentation/components/PassphraseModal";
 import { SettingsItem } from "@/src/presentation/components/SettingsItem";
@@ -65,13 +64,6 @@ export default function SettingsScreen() {
 
   const handleServicesNav = () => router.push("/settings/services");
 
-  const handleGenerateReport = async () => {
-    const pdfService = new PdfReportService();
-    // In Settings, this is typically a generalized report trigger
-    // Using empty list as placeholder since it's a generic action button
-    await pdfService.generateReport([], t.settings.exportPdf, t, language);
-  };
-
   const handleExportDb = () => {
     setPassphraseModal({ visible: true, mode: "export", loading: false });
   };
@@ -130,15 +122,7 @@ export default function SettingsScreen() {
           style: "destructive",
           onPress: async () => {
             try {
-              await db.execAsync(`
-                PRAGMA foreign_keys = OFF;
-                DROP TABLE IF EXISTS appointment_services;
-                DROP TABLE IF EXISTS appointments;
-                DROP TABLE IF EXISTS services;
-                DROP TABLE IF EXISTS clients;
-                DROP TABLE IF EXISTS records;
-                PRAGMA foreign_keys = ON;
-              `);
+              await new DataResetService().wipeAll();
               addToast(t.settings.deleteAllSuccess, "success");
             } catch (error) {
               console.error(error);
@@ -221,13 +205,6 @@ export default function SettingsScreen() {
               updateSettings({ tutorialStep: 1, hasSeenOnboarding: false });
               router.replace("/onboarding" as any);
             }}
-          />
-          <SettingsItem
-            icon="doc.text.fill"
-            title={t.settings.exportPdf}
-            subtitle={t.settings.exportPdfSubtitle}
-            type="action"
-            onPress={handleGenerateReport}
           />
         </View>
 

@@ -25,7 +25,12 @@ import { es } from "date-fns/locale";
 // Formatters
 // ---------------------------------------------------------------------------
 function formatCurrency(amount: number, currency: string = "$"): string {
-  return `${currency}${amount.toLocaleString("es-AR", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+  // Show cents only when there are some: 1500 -> "$1.500", 12.5 -> "$12,50".
+  const hasCents = Math.round(amount * 100) % 100 !== 0;
+  return `${currency}${amount.toLocaleString("es-AR", {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 function formatMonthYear(date: Date, language: string): string {

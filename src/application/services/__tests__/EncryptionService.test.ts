@@ -1,253 +1,166 @@
 /**
- * EncryptionService Tests — AES-256-GCM
- *
- * crypto.subtle is mocked with a symmetric XOR cipher so the round-trip
- * (encrypt → decrypt) can be verified in the Node/Jest environment without
- * needing real WebCrypto native support.
+ * EncryptionService tests: AES-256-CBC + HMAC-SHA256 (enc_v3), with the old
+ * enc_v2 and enc_v1 formats still readable.
  */
+import CryptoJS from "crypto-js";
+import * as SecureStore from "expo-secure-store";
+import { EncryptionService } from "../EncryptionService";
 
-// --- Mock expo-secure-store ---
-jest.mock("expo-secure-store", () => {
-  const store: Record<string, string> = {};
-  return {
-    getItemAsync: jest.fn((key: string) => Promise.resolve(store[key] ?? null)),
-    setItemAsync: jest.fn((key: string, value: string) => {
-      store[key] = value;
-      return Promise.resolve();
-    }),
-    deleteItemAsync: jest.fn((key: string) => {
-      delete store[key];
-      return Promise.resolve();
-    }),
-  };
-});
+const mockStore: Record<string, string> = {};
 
-// --- Mock expo-crypto ---
+jest.mock("expo-secure-store", () => ({
+  getItemAsync: jest.fn((key: string) => Promise.resolve(mockStore[key] ?? null)),
+  setItemAsync: jest.fn((key: string, value: string) => {
+    mockStore[key] = value;
+    return Promise.resolve();
+  }),
+  deleteItemAsync: jest.fn((key: string) => {
+    delete mockStore[key];
+    return Promise.resolve();
+  }),
+}));
+
 jest.mock("expo-crypto", () => ({
   randomUUID: jest.fn(() => "mock-uuid-1234"),
   getRandomBytesAsync: jest.fn((size: number) =>
-    Promise.resolve(new Uint8Array(size).fill(0xab)),
+    Promise.resolve(new Uint8Array(require("crypto").randomBytes(size))),
   ),
 }));
 
-// ---------------------------------------------------------------------------
-// Mock crypto.subtle BEFORE importing the module under test.
-// XOR is its own inverse so encrypt(decrypt(x)) = x — ideal for testing.
-// ---------------------------------------------------------------------------
-const mockXorCipher = async (
-  algo: { iv: ArrayBuffer },
-  _key: CryptoKey,
-  data: ArrayBuffer,
-): Promise<ArrayBuffer> => {
-  const ivArr = new Uint8Array(algo.iv);
-  const bytes = new Uint8Array(data);
-  return bytes.map((b, i) => b ^ ivArr[i % ivArr.length]).buffer;
-};
+const KEY_ALIAS = "v2.aes256gcm.master.key";
 
-Object.defineProperty(global, "crypto", {
-  value: {
-    subtle: {
-      importKey: jest.fn(
-        async (
-          _format: string,
-          keyData: ArrayBuffer,
-          _algo: AesKeyGenParams,
-          _extractable: boolean,
-          _usages: string[],
-        ) => ({ type: "secret", rawForTest: keyData }) as unknown as CryptoKey,
-      ),
-      encrypt: jest.fn(mockXorCipher),
-      decrypt: jest.fn(mockXorCipher),
-    },
-  },
-  configurable: true,
-  writable: true,
-});
-
-// ---------------------------------------------------------------------------
-// Now import the module under test
-// ---------------------------------------------------------------------------
-import { EncryptionService } from "../EncryptionService";
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-function getSecureStore() {
-  return jest.requireMock("expo-secure-store");
-}
-function getExpoCrypto() {
-  return jest.requireMock("expo-crypto");
-}
-
-// ---------------------------------------------------------------------------
-// Test suite
-// ---------------------------------------------------------------------------
-describe("EncryptionService (AES-256-GCM)", () => {
+describe("EncryptionService", () => {
   let service: EncryptionService;
 
   beforeEach(() => {
     jest.clearAllMocks();
-
-    // Restore default implementations after clearAllMocks
-    getExpoCrypto().getRandomBytesAsync.mockImplementation((size: number) =>
-      Promise.resolve(new Uint8Array(size).fill(0xab)),
-    );
-    getSecureStore().getItemAsync.mockResolvedValue(null);
-    getSecureStore().setItemAsync.mockResolvedValue(undefined);
-
-    // Reset mock crypto.subtle to XOR implementation
-    (crypto.subtle.encrypt as jest.Mock).mockImplementation(mockXorCipher);
-    (crypto.subtle.decrypt as jest.Mock).mockImplementation(mockXorCipher);
-    (crypto.subtle.importKey as jest.Mock).mockImplementation(
-      async (_f: string, keyData: ArrayBuffer) =>
-        ({ type: "secret", rawForTest: keyData }) as unknown as CryptoKey,
-    );
-
-    // Clear cached key so each test starts fresh
+    Object.keys(mockStore).forEach((k) => delete mockStore[k]);
     EncryptionService.clearKeyCache();
-
     service = new EncryptionService();
+    jest.spyOn(console, "error").mockImplementation(() => undefined);
   });
 
-  // -------------------------------------------------------------------------
-  // Round-trip tests
-  // -------------------------------------------------------------------------
+  afterEach(() => jest.restoreAllMocks());
 
-  it("should round-trip a simple ASCII string", async () => {
-    const original = "Juan Perez";
-    const encrypted = await service.encrypt(original);
-    const decrypted = await service.decrypt(encrypted);
-    expect(decrypted).toBe(original);
-  });
+  describe("round trip", () => {
+    it("encrypts to the enc_v3 format and decrypts back", async () => {
+      const encrypted = await service.encrypt("José García");
 
-  it("should round-trip a string with accented characters", async () => {
-    const original = "María José Ñoño";
-    const encrypted = await service.encrypt(original);
-    const decrypted = await service.decrypt(encrypted);
-    expect(decrypted).toBe(original);
-  });
-
-  it("should round-trip a phone number string", async () => {
-    const original = "+54 9 11 1234-5678";
-    const encrypted = await service.encrypt(original);
-    const decrypted = await service.decrypt(encrypted);
-    expect(decrypted).toBe(original);
-  });
-
-  it("should round-trip a long text (notes field)", async () => {
-    const original =
-      "Observación: cliente con historial desde 2020. Preferencias especiales de atención.";
-    const encrypted = await service.encrypt(original);
-    const decrypted = await service.decrypt(encrypted);
-    expect(decrypted).toBe(original);
-  });
-
-  // -------------------------------------------------------------------------
-  // Format verification
-  // -------------------------------------------------------------------------
-
-  it("encrypted string should start with enc_v2:", async () => {
-    const encrypted = await service.encrypt("hello");
-    expect(encrypted.startsWith("enc_v2:")).toBe(true);
-  });
-
-  it("payload after enc_v2: should have exactly two dot-separated parts (iv + ciphertext)", async () => {
-    const encrypted = await service.encrypt("hello");
-    const payload = encrypted.slice("enc_v2:".length);
-    const parts = payload.split(".");
-    expect(parts).toHaveLength(2);
-    expect(parts[0].length).toBeGreaterThan(0);
-    expect(parts[1].length).toBeGreaterThan(0);
-  });
-
-  // -------------------------------------------------------------------------
-  // IV uniqueness (probabilistic security check)
-  // -------------------------------------------------------------------------
-
-  it("should produce different ciphertexts for the same plaintext (unique IV per call)", async () => {
-    let counter = 0;
-    getExpoCrypto().getRandomBytesAsync.mockImplementation((size: number) => {
-      counter++;
-      return Promise.resolve(new Uint8Array(size).fill(counter));
+      expect(encrypted.startsWith("enc_v3:")).toBe(true);
+      expect(encrypted).not.toContain("José");
+      expect(await service.decrypt(encrypted)).toBe("José García");
     });
 
-    const enc1 = await service.encrypt("hello");
-    const enc2 = await service.encrypt("hello");
-    expect(enc1).not.toBe(enc2);
+    it("uses a different IV every time", async () => {
+      const a = await service.encrypt("same text");
+      const b = await service.encrypt("same text");
+
+      expect(a).not.toBe(b);
+      expect(await service.decrypt(a)).toBe("same text");
+      expect(await service.decrypt(b)).toBe("same text");
+    });
+
+    it("leaves empty values alone", async () => {
+      expect(await service.encrypt("")).toBe("");
+      expect(await service.decrypt("")).toBe("");
+      expect(await service.decrypt(null)).toBe("");
+      expect(await service.decrypt(undefined)).toBe("");
+    });
+
+    it("returns text that was never encrypted as it is", async () => {
+      expect(await service.decrypt("plain old value")).toBe("plain old value");
+    });
   });
 
-  // -------------------------------------------------------------------------
-  // Edge cases
-  // -------------------------------------------------------------------------
+  describe("integrity", () => {
+    it("does not return garbage when the stored value was modified", async () => {
+      const encrypted = await service.encrypt("secret note");
+      const [iv, ciphertext, mac] = encrypted.slice("enc_v3:".length).split(".");
+      const flipped = (ciphertext[0] === "A" ? "B" : "A") + ciphertext.slice(1);
+      const tampered = `enc_v3:${iv}.${flipped}.${mac}`;
 
-  it("should return empty string when encrypting empty string", async () => {
-    expect(await service.encrypt("")).toBe("");
+      // The value comes back untouched (not lost, not turned into garbage).
+      expect(await service.decrypt(tampered)).toBe(tampered);
+      expect(console.error).toHaveBeenCalled();
+    });
+
+    it("rejects a value sealed with a different key", async () => {
+      const encrypted = await service.encrypt("secret note");
+
+      EncryptionService.clearKeyCache();
+      mockStore[KEY_ALIAS] = CryptoJS.lib.WordArray.random(32).toString(CryptoJS.enc.Base64);
+
+      expect(await service.decrypt(encrypted)).toBe(encrypted);
+    });
   });
 
-  it("should return empty string when decrypting null", async () => {
-    expect(await service.decrypt(null)).toBe("");
+  describe("master key", () => {
+    it("creates the key only once when many encrypts start together", async () => {
+      const results = await Promise.all(
+        Array.from({ length: 8 }, (_, i) => service.encrypt(`value ${i}`)),
+      );
+
+      expect(SecureStore.setItemAsync).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < results.length; i++) {
+        expect(await service.decrypt(results[i])).toBe(`value ${i}`);
+      }
+    });
+
+    it("never creates a key while decrypting", async () => {
+      const encrypted = await service.encrypt("client name");
+      EncryptionService.clearKeyCache();
+      delete mockStore[KEY_ALIAS];
+      jest.clearAllMocks();
+
+      // The key is gone: the value must come back as it is, with no new key made.
+      expect(await service.decrypt(encrypted)).toBe(encrypted);
+      expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+      expect(mockStore[KEY_ALIAS]).toBeUndefined();
+    });
+
+    it("throws instead of storing plain text when encryption fails", async () => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const Crypto = require("expo-crypto");
+      Crypto.getRandomBytesAsync.mockRejectedValueOnce(new Error("no entropy"));
+
+      await expect(service.encrypt("private")).rejects.toThrow("no entropy");
+    });
+
+    it("exports and imports the raw key", async () => {
+      const encrypted = await service.encrypt("moving to a new phone");
+      const raw = await service.exportRawMasterKey();
+
+      EncryptionService.clearKeyCache();
+      delete mockStore[KEY_ALIAS];
+      await service.importRawMasterKey(raw);
+
+      expect(await service.decrypt(encrypted)).toBe("moving to a new phone");
+    });
   });
 
-  it("should return empty string when decrypting undefined", async () => {
-    expect(await service.decrypt(undefined)).toBe("");
-  });
+  describe("old formats stay readable", () => {
+    it("decrypts enc_v2 data written by the previous version", async () => {
+      const rawKey = await service.exportRawMasterKey();
+      const key = CryptoJS.enc.Base64.parse(rawKey);
+      const iv = CryptoJS.lib.WordArray.random(16);
+      const encrypted = CryptoJS.AES.encrypt("Ana Pérez", key, {
+        iv,
+        mode: CryptoJS.mode.CBC,
+        padding: CryptoJS.pad.Pkcs7,
+      });
+      const legacy = `enc_v2:${iv.toString(CryptoJS.enc.Base64)}.${encrypted.toString()}`;
 
-  it("should return the input as-is for unrecognized format (no prefix)", async () => {
-    const result = await service.decrypt("some unencrypted text");
-    expect(result).toBe("some unencrypted text");
-  });
+      expect(await service.decrypt(legacy)).toBe("Ana Pérez");
+    });
 
-  // -------------------------------------------------------------------------
-  // Legacy enc_v1 migration
-  // -------------------------------------------------------------------------
+    it("decrypts enc_v1 Base64 data (ASCII)", async () => {
+      const legacy = `enc_v1:${Buffer.from("legacy data", "utf8").toString("base64")}`;
+      expect(await service.decrypt(legacy)).toBe("legacy data");
+    });
 
-  it("should decrypt legacy enc_v1 Base64 data (ASCII)", async () => {
-    const original = "legacy data";
-    const legacyStr = `enc_v1:${btoa(unescape(encodeURIComponent(original)))}`;
-    expect(await service.decrypt(legacyStr)).toBe(original);
-  });
-
-  it("should decrypt legacy enc_v1 Base64 data (with Spanish accents)", async () => {
-    const original = "José García";
-    const legacyStr = `enc_v1:${btoa(unescape(encodeURIComponent(original)))}`;
-    expect(await service.decrypt(legacyStr)).toBe(original);
-  });
-
-  // -------------------------------------------------------------------------
-  // Key management
-  // -------------------------------------------------------------------------
-
-  it("should store a new key in SecureStore on first encrypt", async () => {
-    await service.encrypt("test");
-    expect(getSecureStore().setItemAsync).toHaveBeenCalledTimes(1);
-  });
-
-  it("should not store a new key if one already exists in SecureStore", async () => {
-    // Simulate pre-existing key
-    const existingKey = btoa(String.fromCharCode(...new Array(32).fill(0xcd)));
-    getSecureStore().getItemAsync.mockResolvedValue(existingKey);
-
-    await service.encrypt("test");
-
-    expect(getSecureStore().setItemAsync).not.toHaveBeenCalled();
-  });
-
-  it("should reuse the in-memory cached key across multiple calls", async () => {
-    await service.encrypt("first");
-    await service.encrypt("second");
-    await service.encrypt("third");
-
-    // setItemAsync should only be called once (initial key creation)
-    expect(getSecureStore().setItemAsync).toHaveBeenCalledTimes(1);
-    // importKey should only be called once (initial import)
-    expect(crypto.subtle.importKey).toHaveBeenCalledTimes(1);
-  });
-
-  it("clearKeyCache() should remove the cached CryptoKey", () => {
-    (EncryptionService as any).cachedCryptoKey = {
-      type: "secret",
-    } as CryptoKey;
-    EncryptionService.clearKeyCache();
-    expect((EncryptionService as any).cachedCryptoKey).toBeNull();
+    it("decrypts enc_v1 Base64 data (Spanish accents)", async () => {
+      const legacy = `enc_v1:${Buffer.from("José García", "utf8").toString("base64")}`;
+      expect(await service.decrypt(legacy)).toBe("José García");
+    });
   });
 });

@@ -24,9 +24,6 @@ import {
   Calendar,
   CalendarProvider,
   DateData,
-  Timeline,
-  TimelineProps,
-  TimelineEventProps,
   LocaleConfig
 } from "react-native-calendars";
 
@@ -45,10 +42,17 @@ LocaleConfig.locales['en'] = {
   dayNamesShort: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
   today: 'Today'
 };
-import { format, addMinutes, startOfWeek, endOfWeek, eachDayOfInterval, addDays, subDays } from "date-fns";
+import { format, addMinutes, startOfWeek, addDays, subDays } from "date-fns";
+import { localDateKey } from "@/src/application/utils/dateKey";
+import { formatMoney } from "@/src/application/utils/price";
+import { WeekStrip } from "@/src/presentation/components/WeekStrip";
+import { WeekGrid } from "@/src/presentation/components/WeekGrid";
+import { MonthYearPicker } from "@/src/presentation/components/MonthYearPicker";
+
+type ViewMode = "day" | "week" | "month";
 
 export default function AppointmentsListScreen() {
-  const { appointments, loadMonth, loading } = useMonthlyAppointments();
+  const { appointments, loadMonth, loadRange, loading } = useMonthlyAppointments();
   const { deleteAppointmentWithPrompt, togglePaymentStatus } = useAppointmentActions();
   const { darkMode, language } = useSettingsStore();
   const { t } = useI18n();
@@ -62,46 +66,144 @@ export default function AppointmentsListScreen() {
   const [selectedDate, setSelectedDate] = useState(todayStr);
   const [currentYear, setCurrentYear] = useState(new Date().getFullYear());
   const [currentMonth, setCurrentMonth] = useState(new Date().getMonth() + 1);
-  const [viewMode, setViewMode] = useState<"day" | "month">("day");
+  const [viewMode, setViewMode] = useState<ViewMode>("day");
+  const [pickerVisible, setPickerVisible] = useState(false);
+  // Appointment waiting for the user to pick how it was paid.
+  const [paymentTarget, setPaymentTarget] = useState<AppointmentWithDetails | null>(null);
+  // Month the calendar should open on after a picker jump (null = follow selectedDate).
+  const [monthAnchor, setMonthAnchor] = useState<string | null>(null);
+  // Bumped on every jump so the month calendar re-opens on the new month.
+  const [jumpKey, setJumpKey] = useState(0);
   const { freeBillingEnabled, freeBillingPaymentMethods } = useSettingsStore();
+
+  // Monday-based week containing the selected date (used by the week view).
+  const weekStartMs = useMemo(
+    () =>
+      startOfWeek(new Date(selectedDate + "T12:00:00"), {
+        weekStartsOn: 1,
+      }).getTime(),
+    [selectedDate],
+  );
+
+  // Single place that decides what data to fetch for the current view.
+  // Day and week views load the 7 days of the selected week (the day view's
+  // week strip shows counts for all of them, and a week may cross two
+  // months); the month view loads the month in currentYear/currentMonth.
+  const reload = useCallback(
+    (force = false) => {
+      if (viewMode === "month") {
+        loadMonth(currentYear, currentMonth, force);
+      } else {
+        const start = new Date(weekStartMs);
+        loadRange(start, addDays(start, 7), force);
+      }
+    },
+    [viewMode, weekStartMs, currentYear, currentMonth, loadRange, loadMonth],
+  );
 
   useFocusEffect(
     useCallback(() => {
       // Update locale dynamically
       LocaleConfig.defaultLocale = language;
-      loadMonth(currentYear, currentMonth, true);
-    }, [currentYear, currentMonth, loadMonth, language]),
+      reload(true);
+    }, [language, reload]),
   );
 
+  // Only the month view lets the user move to another month without
+  // changing the selected date, so only there does a month change matter.
   const onMonthChange = useCallback(
     (date: { year: number; month: number }) => {
+      if (viewMode !== "month") return;
       setCurrentYear(date.year);
       setCurrentMonth(date.month);
-      loadMonth(date.year, date.month);
     },
-    [loadMonth],
+    [viewMode],
   );
 
   const onDateChanged = useCallback((date: string) => {
     setSelectedDate(date);
+    setMonthAnchor(null);
+    const [year, month] = date.split("-").map(Number);
+    setCurrentYear(year);
+    setCurrentMonth(month);
   }, []);
 
-  const handlePrevDay = useCallback(() => {
-    const current = new Date(selectedDate + "T12:00:00");
-    const prev = subDays(current, 1);
-    onDateChanged(format(prev, "yyyy-MM-dd"));
-  }, [selectedDate, onDateChanged]);
+  const changeViewMode = useCallback(
+    (mode: ViewMode) => {
+      // Re-sync the loaded month with the selected date, since the month
+      // view may have been swiped to a different month.
+      const [year, month] = selectedDate.split("-").map(Number);
+      setCurrentYear(year);
+      setCurrentMonth(month);
+      setViewMode(mode);
+    },
+    [selectedDate],
+  );
 
-  const handleNextDay = useCallback(() => {
+  const stepDays = viewMode === "week" ? 7 : 1;
+
+  const handlePrev = useCallback(() => {
     const current = new Date(selectedDate + "T12:00:00");
-    const next = addDays(current, 1);
-    onDateChanged(format(next, "yyyy-MM-dd"));
-  }, [selectedDate, onDateChanged]);
+    onDateChanged(format(subDays(current, stepDays), "yyyy-MM-dd"));
+  }, [selectedDate, stepDays, onDateChanged]);
+
+  const handleNext = useCallback(() => {
+    const current = new Date(selectedDate + "T12:00:00");
+    onDateChanged(format(addDays(current, stepDays), "yyyy-MM-dd"));
+  }, [selectedDate, stepDays, onDateChanged]);
+
+  const handleToday = useCallback(() => {
+    onDateChanged(format(new Date(), "yyyy-MM-dd"));
+    setJumpKey((k) => k + 1);
+  }, [onDateChanged]);
+
+  const handlePickMonth = useCallback((year: number, month: number) => {
+    setCurrentYear(year);
+    setCurrentMonth(month);
+    setMonthAnchor(`${year}-${String(month).padStart(2, "0")}-01`);
+    setJumpKey((k) => k + 1);
+    setPickerVisible(false);
+  }, []);
+
+  const monthName = (month: number) =>
+    LocaleConfig.locales[language].monthNames[month - 1];
+  const showMonthToday =
+    currentYear !== today.getFullYear() || currentMonth !== today.getMonth() + 1;
+
+  const countsByDate = useMemo(() => {
+    const counts: Record<string, number> = {};
+    appointments.forEach((app) => {
+      if (app.status === "cancelled") return;
+      const key = localDateKey(app.date);
+      counts[key] = (counts[key] ?? 0) + 1;
+    });
+    return counts;
+  }, [appointments]);
+
+  // Day view title: short month + year, e.g. "Nov 2026".
+  const dayLabel = useMemo(() => {
+    const [year, month] = selectedDate.split("-").map(Number);
+    const shortMonth = LocaleConfig.locales[language].monthNamesShort[month - 1];
+    return `${shortMonth.replace(".", "")} ${year}`;
+  }, [selectedDate, language]);
+
+  const weekLabel = useMemo(() => {
+    const start = new Date(weekStartMs);
+    const end = addDays(start, 6);
+    const locale = language === "es" ? "es-ES" : "en-US";
+    const fmt = (d: Date, withMonth: boolean) =>
+      d.toLocaleDateString(
+        locale,
+        withMonth ? { day: "numeric", month: "short" } : { day: "numeric" },
+      );
+    const sameMonth = start.getMonth() === end.getMonth();
+    return `${fmt(start, !sameMonth)} – ${fmt(end, true)}`;
+  }, [weekStartMs, language]);
 
   const markedDates = useMemo(() => {
     const marks: Record<string, any> = {};
     appointments.forEach((app) => {
-      const dateKey = app.date.split("T")[0];
+      const dateKey = localDateKey(app.date);
       marks[dateKey] = { marked: true, dotColor: colors.secondary };
     });
     // Highlight selected date
@@ -139,12 +241,6 @@ export default function AppointmentsListScreen() {
     [colors, darkMode],
   );
 
-  const dailyAppointments = useMemo(() => {
-    return appointments
-      .filter((app) => app.date.split("T")[0] === selectedDate)
-      .sort((a, b) => a.date.localeCompare(b.date));
-  }, [appointments, selectedDate]);
-
   const timelineEvents = useMemo(() => {
     return appointments.map((app) => {
       const startDate = new Date(app.date);
@@ -163,9 +259,90 @@ export default function AppointmentsListScreen() {
     });
   }, [appointments, colors.primary]);
 
-  const timelineDates = useMemo(() => {
-    return selectedDate;
-  }, [selectedDate]);
+  const isWeekView = viewMode === "week";
+
+  const gridColors = useMemo(
+    () => ({
+      text: colors.text,
+      subtext: colors.subtext,
+      primary: colors.primary,
+      background: colors.background,
+      lineColor: darkMode ? "#374151" : "#E5E7EB",
+    }),
+    [colors, darkMode],
+  );
+
+  const weekDays = useMemo(
+    () =>
+      Array.from({ length: 7 }, (_, i) =>
+        format(addDays(new Date(weekStartMs), i), "yyyy-MM-dd"),
+      ),
+    [weekStartMs],
+  );
+
+  // Shared by the day timeline and the week grid.
+  const handleEventPress = (event: any) => {
+    const appointment = appointments.find((a) => a.id === event.id);
+    if (!appointment) return;
+
+    Alert.alert(
+      `${appointment.clientName}`,
+      `${t.appointments.date}: ${localDateKey(appointment.date)}`,
+      [
+        {
+          text: t.common.edit,
+          onPress: () => router.push(`/appointments/edit?id=${appointment.id}`),
+        },
+        {
+          text: appointment.paymentStatus === "paid" ? t.clientProfile.markAsUnpaid : t.clientProfile.markAsPaid,
+          onPress: () => {
+            if (appointment.paymentStatus === "unpaid") {
+              // Same flow as the appointment card: ask for the payment method first.
+              setPaymentTarget(appointment);
+            } else {
+              togglePaymentStatus(appointment, () => reload(true));
+            }
+          },
+        },
+        {
+          text: t.common.delete,
+          onPress: () => deleteAppointmentWithPrompt(appointment.id, () => reload(true)),
+          style: "destructive",
+        },
+      ],
+    );
+  };
+
+  const renderEventBlock = (event: any) => (
+    <View
+      accessible={true}
+      accessibilityLabel={`${event.start.split(" ")[1].substring(0, 5)} - ${event.title}, ${event.summary}`}
+      accessibilityRole="button"
+      style={[
+        styles.customEvent,
+        { backgroundColor: event.color, borderColor: event.color },
+      ]}
+    >
+      <Text numberOfLines={1} style={styles.eventTitle}>
+        {event.title}
+      </Text>
+
+      <Text numberOfLines={1} style={styles.eventSummary}>
+        {event.summary}
+      </Text>
+
+      <View style={styles.eventFooter}>
+        <Text style={styles.eventTime}>
+          ${formatMoney(event.totalPrice)} • {event.start.split(" ")[1].substring(0, 5)}
+        </Text>
+        {event.paymentStatus === "paid" && (
+          <View style={{ marginLeft: 4 }}>
+            <MaterialIcons name="check-circle" size={12} color="white" style={{ opacity: 0.9 }} />
+          </View>
+        )}
+      </View>
+    </View>
+  );
 
   return (
     <CalendarProvider
@@ -190,32 +367,47 @@ export default function AppointmentsListScreen() {
               {t.calendar.title}
             </Text>
             {viewMode === "month" ? (
-              <Text style={[styles.listSub, { color: colors.subtext, textTransform: 'none' }]}>
-                {currentMonth.toString().padStart(2, '0')}/{currentYear}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  onPress={() => setPickerVisible(true)}
+                  accessibilityRole="button"
+                  style={{ flexDirection: "row", alignItems: "center" }}
+                >
+                  <Text style={[styles.listSub, { color: colors.subtext, textTransform: 'none' }]}>
+                    {monthName(currentMonth)} {currentYear}
+                  </Text>
+                  <MaterialIcons name="arrow-drop-down" size={22} color={colors.primary} />
+                </TouchableOpacity>
+                {showMonthToday && (
+                  <TouchableOpacity
+                    onPress={handleToday}
+                    accessibilityRole="button"
+                    style={{ paddingHorizontal: 8, paddingVertical: 4, marginLeft: 4 }}
+                  >
+                    <Text style={{ color: colors.primary, fontSize: 13, fontWeight: "800" }}>
+                      {t.common.today}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
             ) : (
               <View style={{ flexDirection: "row", alignItems: "center" }}>
-                <TouchableOpacity 
-                  onPress={handlePrevDay}
+                <TouchableOpacity
+                  onPress={handlePrev}
+                  accessibilityRole="button"
                   style={{ padding: 4, marginRight: 4 }}
                 >
                   <MaterialIcons name="chevron-left" size={24} color={colors.primary} />
                 </TouchableOpacity>
 
-                <TouchableOpacity 
+                <TouchableOpacity
                   activeOpacity={0.7}
-                  onPress={() => setViewMode("month")}
+                  onPress={() => changeViewMode("month")}
                   style={{ flexDirection: "row", alignItems: "center" }}
                 >
                   <Text style={[styles.listSub, { color: colors.subtext }]}>
-                    {new Date(selectedDate + "T12:00:00").toLocaleDateString(
-                      language === "es" ? "es-ES" : "en-US",
-                      {
-                        weekday: "short",
-                        day: "numeric",
-                        month: "long",
-                      },
-                    )}
+                    {viewMode === "week" ? weekLabel : dayLabel}
                   </Text>
                   <MaterialIcons 
                     name="calendar-today" 
@@ -225,32 +417,46 @@ export default function AppointmentsListScreen() {
                   />
                 </TouchableOpacity>
 
-                <TouchableOpacity 
-                  onPress={handleNextDay}
+                <TouchableOpacity
+                  onPress={handleNext}
+                  accessibilityRole="button"
                   style={{ padding: 4, marginLeft: 4 }}
                 >
                   <MaterialIcons name="chevron-right" size={24} color={colors.primary} />
                 </TouchableOpacity>
+
+                {selectedDate !== todayStr && (
+                  <TouchableOpacity
+                    onPress={handleToday}
+                    accessibilityRole="button"
+                    style={{ paddingHorizontal: 6, paddingVertical: 4, marginLeft: 2 }}
+                  >
+                    <Text style={{ color: colors.primary, fontSize: 13, fontWeight: "800" }}>
+                      {t.common.today}
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
             )}
           </View>
           <View style={[styles.toggleContainer, { backgroundColor: colors.secondaryBackground }]}>
-            <TouchableOpacity 
-              onPress={() => setViewMode("day")}
-              style={[styles.toggleBtn, viewMode === "day" && { backgroundColor: colors.primary, shadowColor: colors.primary, shadowOpacity: 0.3, shadowRadius: 4, elevation: 4 }]}
-            >
-              <Text style={[styles.toggleText, { color: viewMode === "day" ? "white" : colors.subtext }]}>
-                {t.common.day}
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity 
-              onPress={() => setViewMode("month")}
-              style={[styles.toggleBtn, viewMode === "month" && { backgroundColor: colors.primary, shadowColor: colors.primary, shadowOpacity: 0.3, shadowRadius: 4, elevation: 4 }]}
-            >
-              <Text style={[styles.toggleText, { color: viewMode === "month" ? "white" : colors.subtext }]}>
-                {t.common.shortMonth}
-              </Text>
-            </TouchableOpacity>
+            {(
+              [
+                { mode: "day", label: t.common.day },
+                { mode: "week", label: t.common.shortWeek },
+                { mode: "month", label: t.common.shortMonth },
+              ] as { mode: ViewMode; label: string }[]
+            ).map(({ mode, label }) => (
+              <TouchableOpacity
+                key={mode}
+                onPress={() => changeViewMode(mode)}
+                style={[styles.toggleBtn, viewMode === mode && { backgroundColor: colors.primary, shadowColor: colors.primary, shadowOpacity: 0.3, shadowRadius: 4, elevation: 4 }]}
+              >
+                <Text style={[styles.toggleText, { color: viewMode === mode ? "white" : colors.subtext }]}>
+                  {label}
+                </Text>
+              </TouchableOpacity>
+            ))}
           </View>
           <TouchableOpacity
             activeOpacity={0.7}
@@ -270,8 +476,8 @@ export default function AppointmentsListScreen() {
           {viewMode === "month" ? (
             <View style={styles.fullscreenCalendar}>
               <Calendar
-                key={`calendar-${theme}-${language}`}
-                current={selectedDate}
+                key={`calendar-${theme}-${language}-${jumpKey}`}
+                current={monthAnchor ?? selectedDate}
                 markedDates={markedDates}
                 theme={{
                   ...calendarTheme,
@@ -322,109 +528,101 @@ export default function AppointmentsListScreen() {
                 }}
                 firstDay={1}
                 enableSwipeMonths={true}
-                renderHeader={(date: any) => {
-                  const d = new Date(date);
-                  const month = (d.getMonth() + 1).toString().padStart(2, '0');
-                  const year = d.getFullYear();
-                  return (
-                    <Text style={{ 
-                      fontSize: 26, 
-                      fontWeight: '900', 
+                // A plain Text (not a nested TouchableOpacity): the library wraps the
+                // header in an accessibility-hidden container and Android did not draw
+                // a touchable there. Text with onPress keeps it tappable.
+                renderHeader={() => (
+                  <Text
+                    onPress={() => setPickerVisible(true)}
+                    accessibilityRole="button"
+                    style={{
+                      fontSize: 26,
+                      fontWeight: "900",
                       color: colors.text,
-                      marginVertical: 10
-                    }}>
-                      {month}/{year}
-                    </Text>
-                  );
-                }}
+                      marginVertical: 10,
+                    }}
+                  >
+                    {monthName(currentMonth)} {currentYear}{" "}
+                    <MaterialIcons name="arrow-drop-down" size={30} color={colors.primary} />
+                  </Text>
+                )}
                 style={{ flex: 1 }}
               />
             </View>
-          ) : (
-            <Timeline
-              key={`timeline-${viewMode}-${selectedDate}`}
-              events={timelineEvents as any}
-              format24h={true}
-              numberOfDays={1}
-              timelineLeftInset={72}
-              rightEdgeSpacing={0}
-              theme={{
-                ...calendarTheme,
-                eventTitle: { color: "white", fontWeight: "900", fontSize: 11 },
-                eventSummary: { color: "white", opacity: 0.9, fontSize: 9, fontWeight: "600" },
-                eventTimes: { color: "white", opacity: 0.8, fontSize: 9, fontWeight: "700" },
-                timeLabel: { color: colors.subtext, fontSize: 12, fontWeight: "800", backgroundColor: colors.background, paddingRight: 8 },
-                line: { left: 72, color: darkMode ? "#374151" : "#E5E7EB" },
-                nowIndicatorColor: colors.primary,
-              } as any}
-              onEventPress={(event: any) => {
-                const appointment = appointments.find(a => a.id === event.id);
-                if (!appointment) return;
-
-                Alert.alert(
-                  `${appointment.clientName}`,
-                  `${t.appointments.date}: ${appointment.date.split("T")[0]}`,
-                  [
-                    { 
-                      text: t.common.edit, 
-                      onPress: () => router.push(`/appointments/edit?id=${appointment.id}`) 
-                    },
-                    {
-                      text: appointment.paymentStatus === "paid" ? t.clientProfile.markAsUnpaid : t.clientProfile.markAsPaid,
-                      onPress: () => {
-                        togglePaymentStatus(appointment, () => loadMonth(currentYear, currentMonth, true));
-                      }
-                    },
-                    {
-                      text: t.common.delete,
-                      onPress: () => deleteAppointmentWithPrompt(appointment.id, () => loadMonth(currentYear, currentMonth, true)),
-                      style: "destructive"
-                    }
-                  ]
-                );
+          ) : isWeekView ? (
+            <WeekGrid
+              key={`week-${weekStartMs}`}
+              days={weekDays}
+              events={timelineEvents}
+              selectedDate={selectedDate}
+              language={language}
+              colors={gridColors}
+              renderEvent={renderEventBlock}
+              onEventPress={handleEventPress}
+              onSelectDate={(date) => {
+                // Tapping a column header jumps to that day.
+                onDateChanged(date);
+                setViewMode("day");
               }}
-              start={7}
-              end={23}
-              date={timelineDates}
-              renderEvent={(event: any) => (
-                <View 
-                  accessible={true}
-                  accessibilityLabel={`${event.start.split(" ")[1].substring(0, 5)} - ${event.title}, ${event.summary}`}
-                  accessibilityRole="button"
-                  style={[
-                    styles.customEvent, 
-                    { backgroundColor: event.color, borderColor: event.color }
-                  ]}
-                >
-                  <Text numberOfLines={1} style={styles.eventTitle}>
-                    {event.title}
-                  </Text>
-                  
-                  {viewMode === "day" && (
-                    <Text numberOfLines={1} style={styles.eventSummary}>
-                      {event.summary}
-                    </Text>
-                  )}
-
-                  <View style={styles.eventFooter}>
-                    <Text style={styles.eventTime}>
-                      $${event.totalPrice} • {event.start.split(" ")[1].substring(0, 5)}
-                    </Text>
-                    {event.paymentStatus === "paid" && (
-                      <View style={{ marginLeft: 4 }}>
-                        <MaterialIcons name="check-circle" size={12} color="white" style={{ opacity: 0.9 }} />
-                      </View>
-                    )}
-                  </View>
-                </View>
-              )}
-              showNowIndicator
-              scrollToFirst
-              initialTime={{ hour: 8, minutes: 0 }}
             />
+          ) : (
+            <View style={{ flex: 1 }}>
+              <WeekStrip
+                selectedDate={selectedDate}
+                countsByDate={countsByDate}
+                language={language}
+                colors={colors}
+                onSelectDate={onDateChanged}
+              />
+              <WeekGrid
+                key={`day-${selectedDate}`}
+                days={[selectedDate]}
+                events={timelineEvents}
+                selectedDate={selectedDate}
+                language={language}
+                visibleColumns={1}
+                showHeader={false}
+                colors={gridColors}
+                renderEvent={renderEventBlock}
+                onEventPress={handleEventPress}
+                onSelectDate={onDateChanged}
+              />
+            </View>
           )}
         </View>
       </View>
+      <PaymentMethodModal
+        visible={paymentTarget !== null}
+        onClose={() => setPaymentTarget(null)}
+        onConfirm={(method, details) => {
+          const target = paymentTarget;
+          if (!target) return;
+          const markPaid = (isFacturado: boolean) =>
+            togglePaymentStatus(target, () => reload(true), method, details, isFacturado);
+
+          const needsBillingPrompt =
+            freeBillingEnabled && (freeBillingPaymentMethods || []).includes(method);
+
+          if (needsBillingPrompt) {
+            Alert.alert(t.common.isFacturado, "", [
+              { text: t.common.no, onPress: () => markPaid(false) },
+              { text: t.common.yes, onPress: () => markPaid(true) },
+            ]);
+          } else {
+            markPaid(true);
+          }
+        }}
+      />
+
+      <MonthYearPicker
+        visible={pickerVisible}
+        month={currentMonth}
+        year={currentYear}
+        language={language}
+        colors={colors}
+        onSelect={handlePickMonth}
+        onClose={() => setPickerVisible(false)}
+      />
     </CalendarProvider>
   );
 }

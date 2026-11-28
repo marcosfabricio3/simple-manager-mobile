@@ -8,9 +8,6 @@ export class ClientRepository {
       ...client,
       name: await encryptionService.encrypt(client.name),
       phone: await encryptionService.encrypt(client.phone),
-      email: client.email
-        ? await encryptionService.encrypt(client.email)
-        : null,
       notes: client.notes
         ? await encryptionService.encrypt(client.notes)
         : null,
@@ -19,13 +16,12 @@ export class ClientRepository {
     await db.runAsync(
       `
             INSERT INTO clients (
-            id, name, phone, email, notes, createdAt, updatedAt, isDeleted, isNew)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            id, name, phone, notes, createdAt, updatedAt, isDeleted, isNew)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         encryptedClient.id,
         encryptedClient.name,
         encryptedClient.phone,
-        encryptedClient.email,
         encryptedClient.notes,
         encryptedClient.createdAt,
         encryptedClient.updatedAt,
@@ -45,7 +41,6 @@ export class ClientRepository {
         ...r,
         name: await encryptionService.decrypt(r.name),
         phone: await encryptionService.decrypt(r.phone),
-        email: r.email ? await encryptionService.decrypt(r.email) : null,
         notes: r.notes ? await encryptionService.decrypt(r.notes) : null,
         isDeleted: Boolean(r.isDeleted),
         isNew: Boolean(r.isNew),
@@ -65,7 +60,6 @@ export class ClientRepository {
       ...row,
       name: await encryptionService.decrypt(row.name),
       phone: await encryptionService.decrypt(row.phone),
-      email: row.email ? await encryptionService.decrypt(row.email) : null,
       notes: row.notes ? await encryptionService.decrypt(row.notes) : null,
       isDeleted: Boolean(row.isDeleted),
       isNew: Boolean(row.isNew),

@@ -7,9 +7,15 @@ import { Client } from "../../domain/entities/Client";
 import { AppointmentRepository } from "../../infrastructure/repositories/AppointmentRepository";
 import { ClientRepository } from "../../infrastructure/repositories/ClientRepository";
 import { ExpoNotificationService } from "../../infrastructure/services/ExpoNotificationService";
+import { translations } from "@/src/presentation/translations/translations";
 import { generateId } from "../utils/id";
 
 export type SelectedService = string | { serviceId: string; price: number | null };
+
+/** Reminders scheduled when a series is created. */
+export const SERIES_REMINDERS_AHEAD = 10;
+/** Reminders kept scheduled for the next pending appointments overall. */
+export const MAX_PENDING_REMINDERS = 40;
 
 export class AppointmentService {
   private appointmentRepo = new AppointmentRepository();
@@ -17,57 +23,124 @@ export class AppointmentService {
   private notificationService = new ExpoNotificationService();
 
   private async scheduleReminder(appointment: Appointment, clientName: string) {
-    const { notificationsEnabled, notificationAdvanceMin } =
+    const { notificationsEnabled, notificationAdvanceMin, language } =
       useSettingsStore.getState();
 
     if (!notificationsEnabled) {
       return; // Do not schedule if user disabled notifications globally
     }
 
-    const triggerDate = new Date(appointment.date);
-    triggerDate.setMinutes(triggerDate.getMinutes() - notificationAdvanceMin);
+    const startDate = new Date(appointment.date);
+    const triggerDate = new Date(
+      startDate.getTime() - notificationAdvanceMin * 60_000,
+    );
+
+    // The text shows when the appointment starts, not when the alert fires.
+    const tr = translations[language].appointments;
+    const time = startDate.toLocaleTimeString(
+      language === "es" ? "es-ES" : "en-US",
+      { hour: "2-digit", minute: "2-digit" },
+    );
+    const body = tr.reminderBody
+      .replace("{client}", () => clientName)
+      .replace("{time}", () => time);
 
     await this.notificationService.scheduleNotificationAsync(
       appointment.id,
-      "Turno Próximo",
-      `Tienes un turno con ${clientName} a las ${triggerDate.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" })}`,
+      tr.reminderTitle,
+      body,
       triggerDate,
     );
   }
 
-  private async handleRecurrence(
-    baseAppointment: Appointment,
-    serviceIds: SelectedService[],
-    recurrence: RecurrenceType
-  ) {
-    if (recurrence === "none") return;
+  /** The repeats of a series (not the first one), for about a year ahead. */
+  private buildRecurrence(
+    base: Appointment,
+    recurrence: RecurrenceType,
+  ): Appointment[] {
+    if (recurrence === "none") return [];
 
-    const startDate = new Date(baseAppointment.date);
-
-    // Generate for 1 year ahead
+    const startDate = new Date(base.date);
     let maxCount = 0;
     if (recurrence === "weekly") maxCount = 52;
     else if (recurrence === "biweekly") maxCount = 26;
     else if (recurrence === "monthly") maxCount = 12;
 
+    const now = new Date().toISOString();
+    const instances: Appointment[] = [];
     for (let i = 1; i < maxCount; i++) {
       let nextDate: Date;
       if (recurrence === "weekly") nextDate = addWeeks(startDate, i);
       else if (recurrence === "biweekly") nextDate = addWeeks(startDate, i * 2);
       else nextDate = addMonths(startDate, i);
 
-      const instance: Appointment = {
-        ...baseAppointment,
+      instances.push({
+        ...base,
         id: generateId(),
         date: nextDate.toISOString(),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      
-      await this.appointmentRepo.create(instance, serviceIds);
-      const client = await this.clientRepo.findById(baseAppointment.clientId);
-      if (client) {
-        await this.scheduleReminder(instance, client.name);
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return instances;
+  }
+
+  /**
+   * Saves the appointment and, for a series, all its repeats in ONE transaction,
+   * so a failure never leaves half a series. Returns everything that was saved.
+   */
+  private async saveWithRecurrence(
+    appointment: Appointment,
+    serviceIds: SelectedService[],
+    recurrence: RecurrenceType,
+  ): Promise<Appointment[]> {
+    const instances = this.buildRecurrence(appointment, recurrence);
+    if (instances.length === 0) {
+      await this.appointmentRepo.create(appointment, serviceIds);
+      return [appointment];
+    }
+
+    const all = [appointment, ...instances];
+    await this.appointmentRepo.createMany(
+      all.map((a) => ({ appointment: a, services: serviceIds })),
+    );
+    return all;
+  }
+
+  /**
+   * Reminders only for the nearest dates. Phones limit how many alarms an app
+   * can hold (iOS keeps 64), so the rest are brought back by refreshReminders().
+   */
+  private async scheduleNearestReminders(
+    appointments: Appointment[],
+    clientName: string,
+  ) {
+    for (const appointment of appointments.slice(0, SERIES_REMINDERS_AHEAD)) {
+      await this.scheduleReminder(appointment, clientName);
+    }
+  }
+
+  /**
+   * Call when the app starts: schedules the reminders of the next pending
+   * appointments, including series dates that were left out when created.
+   * Scheduling the same appointment again just replaces its reminder.
+   */
+  async refreshReminders(limit: number = MAX_PENDING_REMINDERS) {
+    if (!useSettingsStore.getState().notificationsEnabled) return;
+
+    const upcoming = await this.appointmentRepo.findUpcomingPending(new Date(), limit);
+    for (const appointment of upcoming) {
+      await this.scheduleReminder(appointment, appointment.clientName);
+    }
+  }
+
+  /** A price must be empty (use the service price) or a number that is not negative. */
+  private assertValidPrices(services: SelectedService[]) {
+    for (const svc of services) {
+      if (typeof svc === "string" || svc.price === null) continue;
+      if (!Number.isFinite(svc.price) || svc.price < 0) {
+        const { language } = useSettingsStore.getState();
+        throw new Error(translations[language].services.priceInvalid);
       }
     }
   }
@@ -88,6 +161,7 @@ export class AppointmentService {
     if (!dateIsoString) throw new Error("Fecha del turno es requerida.");
     if (serviceIds.length === 0)
       throw new Error("Debes seleccionar al menos un servicio.");
+    this.assertValidPrices(serviceIds);
 
     const now = new Date().toISOString();
 
@@ -123,14 +197,11 @@ export class AppointmentService {
       isDeleted: false,
     };
 
-    // 3. Persist atomically
-    await this.appointmentRepo.create(appointment, serviceIds);
+    // 3. Persist atomically (the whole series, if it repeats)
+    const created = await this.saveWithRecurrence(appointment, serviceIds, recurrence);
 
-    // 4. Handle Recurrence
-    await this.handleRecurrence(appointment, serviceIds, recurrence);
-
-    // 4. Schedule Notification
-    await this.scheduleReminder(appointment, client.name);
+    // 4. Schedule Notifications
+    await this.scheduleNearestReminders(created, client.name);
   }
 
   /**
@@ -148,6 +219,7 @@ export class AppointmentService {
     if (!dateIsoString) throw new Error("Fecha del turno es requerida.");
     if (serviceIds.length === 0)
       throw new Error("Debes seleccionar al menos un servicio.");
+    this.assertValidPrices(serviceIds);
 
     const now = new Date().toISOString();
 
@@ -169,14 +241,11 @@ export class AppointmentService {
       isDeleted: false,
     };
 
-    await this.appointmentRepo.create(appointment, serviceIds);
-
-    // Handle Recurrence
-    await this.handleRecurrence(appointment, serviceIds, recurrence);
+    const created = await this.saveWithRecurrence(appointment, serviceIds, recurrence);
 
     const client = await this.clientRepo.findById(clientId);
     if (client) {
-      await this.scheduleReminder(appointment, client.name);
+      await this.scheduleNearestReminders(created, client.name);
     }
   }
 
@@ -184,8 +253,10 @@ export class AppointmentService {
     return await this.appointmentRepo.findUpcoming();
   }
 
-  async listToday() {
-    return await this.appointmentRepo.findToday();
+  /** The next pending appointment that has not ended yet, or null. */
+  async getNextAppointment() {
+    const [next] = await this.appointmentRepo.findUpcomingPending(new Date(), 1);
+    return next ?? null;
   }
 
   async listBetweenDates(startDateIso: string, endDateIso: string) {
@@ -193,10 +264,6 @@ export class AppointmentService {
       startDateIso,
       endDateIso,
     );
-  }
-
-  async getRevenueToday(): Promise<number> {
-    return await this.appointmentRepo.calculateRevenueToday();
   }
 
   async delete(id: string) {
@@ -225,24 +292,24 @@ export class AppointmentService {
     }
   }
 
-  async updatePaymentStatus(id: string, status: "paid" | "unpaid", paymentMethod?: string, paymentMethodDetails?: string, isFacturado: boolean = true) {
-    await this.appointmentRepo.updatePaymentStatus(id, status, paymentMethod, paymentMethodDetails);
-    
-    // Explicitly update isFacturado using the repo's specialized method or find and update
-    const apptRaw = await this.appointmentRepo.findById(id);
-    if (apptRaw) {
-      await this.appointmentRepo.update(
-        { 
-          ...apptRaw, 
-          isFacturado, 
-          paymentStatus: status, 
-          paymentMethod: (paymentMethod as any) || apptRaw.paymentMethod, 
-          paymentMethodDetails: paymentMethodDetails || apptRaw.paymentMethodDetails,
-          updatedAt: new Date().toISOString()
-        }, 
-        apptRaw.services.map(s => ({ serviceId: s.id, price: s.price }))
-      );
-    }
+  /**
+   * `isFacturado` is only changed when given: un-paying keeps what was decided
+   * when it was paid. Services and their prices are never touched here.
+   */
+  async updatePaymentStatus(
+    id: string,
+    status: "paid" | "unpaid",
+    paymentMethod?: string,
+    paymentMethodDetails?: string,
+    isFacturado?: boolean,
+  ) {
+    await this.appointmentRepo.updatePaymentStatus(
+      id,
+      status,
+      paymentMethod,
+      paymentMethodDetails,
+      isFacturado,
+    );
 
     const appt = await this.appointmentRepo.findById(id);
     if (appt) {
@@ -256,6 +323,15 @@ export class AppointmentService {
   ) {
     await this.appointmentRepo.updateStatus(id, status);
     const appt = await this.appointmentRepo.findById(id);
+
+    if (status === "cancelled") {
+      // A cancelled appointment must not keep its reminder.
+      await this.notificationService.cancelNotificationAsync(id);
+    } else if (status === "pending" && appt) {
+      // Re-activated: bring the reminder back (skipped if already in the past).
+      await this.scheduleReminder(appt, appt.clientName);
+    }
+
     if (appt) {
       await this.evaluateClientNewStatus(appt.clientId);
     }
@@ -272,6 +348,7 @@ export class AppointmentService {
     if (!dateIsoString) throw new Error("Fecha del turno es requerida");
     if (serviceIds.length === 0)
       throw new Error("Selecciona al menos un servicio");
+    this.assertValidPrices(serviceIds);
 
     const appt = await this.appointmentRepo.findById(id);
     if (!appt) throw new Error("Turno no encontrado");
@@ -283,6 +360,8 @@ export class AppointmentService {
       durationMinutes,
       status: appt.status,
       paymentStatus: appt.paymentStatus,
+      paymentMethod: appt.paymentMethod,
+      paymentMethodDetails: appt.paymentMethodDetails,
       notes,
       seriesId: appt.seriesId,
       recurrence: appt.recurrence,
@@ -306,51 +385,5 @@ export class AppointmentService {
     if (!clientId)
       throw new Error("Client ID es requerido para obtener métricas");
     return await this.appointmentRepo.getClientMetrics(clientId);
-  }
-
-  async deleteSeries(id: string, mode: "single" | "future" | "all") {
-    const appt = await this.appointmentRepo.findById(id);
-    if (!appt) return;
-
-    if (mode === "single") {
-      await this.delete(id);
-    } else {
-      const allUpcoming = await this.listUpcoming();
-      const seriesInstances = allUpcoming.filter(a => a.seriesId === appt.seriesId);
-
-      for (const instance of seriesInstances) {
-        if (mode === "all" || (mode === "future" && instance.date >= appt.date)) {
-          await this.delete(instance.id);
-        }
-      }
-    }
-  }
-
-  async updateSeries(
-    id: string,
-    mode: "single" | "future" | "all",
-    data: { dateIsoString: string, durationMinutes: number, serviceIds: SelectedService[], notes?: string }
-  ) {
-    const appt = await this.appointmentRepo.findById(id);
-    if (!appt) return;
-
-    if (mode === "single") {
-      await this.update(id, data.dateIsoString, data.durationMinutes, data.serviceIds, data.notes);
-    } else {
-      const allUpcoming = await this.listUpcoming();
-      const seriesInstances = allUpcoming.filter(a => a.seriesId === appt.seriesId);
-
-      for (const instance of seriesInstances) {
-        if (mode === "all" || (mode === "future" && instance.date >= appt.date)) {
-          // Keep the same time of day but update the date based on instance's original date
-          // For simplicity in this first version, we update all to the SAME data but preserving their relative dates
-          // However, usually updating a series means updating the data (notes, services) but keeping the dates
-          // If the user wants to change the TIME for all, they usually expect all future occurrences to shift too.
-          // For now, we update services and notes for all.
-          
-          await this.update(instance.id, instance.date, data.durationMinutes, data.serviceIds, data.notes);
-        }
-      }
-    }
   }
 }

@@ -6,6 +6,7 @@
  *   "import" — shows one input (enter the backup passphrase)
  */
 import { Colors } from "@/constants/theme";
+import { MIN_BACKUP_PASSPHRASE_LENGTH } from "@/src/application/services/DatabaseBackupService";
 import { useI18n } from "@/src/presentation/translations/useI18n";
 import { MaterialIcons } from "@expo/vector-icons";
 import React, { useEffect, useState } from "react";
@@ -83,8 +84,13 @@ export function PassphraseModal({
   const handleConfirm = () => {
     setError("");
 
-    if (passphrase.length < 6) {
+    // Only new backups need a strong passphrase. When importing, any non-empty
+    // one is accepted so older backups (which allowed shorter ones) still open.
+    if (isExport && passphrase.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
       setError(t.backup.passwordTooShort);
+      return;
+    }
+    if (!isExport && passphrase.length === 0) {
       return;
     }
 

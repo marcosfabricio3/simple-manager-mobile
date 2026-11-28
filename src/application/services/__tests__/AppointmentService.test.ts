@@ -84,22 +84,6 @@ describe("AppointmentService (Application Layer)", () => {
     expect(mockClientRepoCreate).not.toHaveBeenCalled();
   });
 
-  it("should return today's list and revenue by delegating to repository", async () => {
-    const mockApptRepoToday = jest
-      .spyOn(AppointmentRepository.prototype, "findToday")
-      .mockResolvedValue([]);
-    const mockApptRepoRev = jest
-      .spyOn(AppointmentRepository.prototype, "calculateRevenueToday")
-      .mockResolvedValue(1500);
-
-    await service.listToday();
-    expect(mockApptRepoToday).toHaveBeenCalled();
-
-    const rev = await service.getRevenueToday();
-    expect(mockApptRepoRev).toHaveBeenCalled();
-    expect(rev).toBe(1500);
-  });
-
   it("should update payment status and evaluate client new status", async () => {
     const mockApptUpdatePayment = jest
       .spyOn(AppointmentRepository.prototype, "updatePaymentStatus")
@@ -124,7 +108,10 @@ describe("AppointmentService (Application Layer)", () => {
     await service.updatePaymentStatus("appt-id-123", "paid", "cash", "Some details");
 
     expect(mockApptUpdatePayment).toHaveBeenCalledTimes(1);
-    expect(mockApptUpdatePayment).toHaveBeenCalledWith("appt-id-123", "paid", "cash", "Some details");
+    // isFacturado was not given, so it is passed on as undefined (= keep what it was)
+    expect(mockApptUpdatePayment).toHaveBeenCalledWith(
+      "appt-id-123", "paid", "cash", "Some details", undefined,
+    );
     expect(mockClientUpdate).toHaveBeenCalledWith({ id: "client-id", isNew: false });
 
     // Clean up

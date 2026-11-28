@@ -1,6 +1,7 @@
 import { useToast } from "@/components/context/ToastContext";
 import { Colors } from "@/constants/theme";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
+import { parsePrice } from "@/src/application/utils/price";
 import { Service } from "@/src/domain/entities/Service";
 import { EmptyState } from "@/src/presentation/components/EmptyState";
 import { ServiceCard } from "@/src/presentation/components/ServiceCard";
@@ -64,13 +65,13 @@ export default function ServicesScreen() {
   const handleSubmit = async () => {
     const cleanName = name.trim();
     const cleanColor = color || colors.primary;
-    const parsedPrice = parseFloat(defaultPrice);
+    const parsedPrice = parsePrice(defaultPrice);
 
     if (!cleanName) {
       addToast(t.services.nameRequired, "warning");
       return;
     }
-    if (isNaN(parsedPrice)) {
+    if (parsedPrice === null) {
       addToast(t.services.priceInvalid, "warning");
       return;
     }
