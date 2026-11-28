@@ -88,21 +88,5 @@ export function useAppointments() {
         throw new Error(getErrorMessage(error));
       }
     },
-    removeSeries: async (id: string, mode: "single" | "future" | "all") => {
-      try {
-        await serviceManager.deleteSeries(id, mode);
-        await load();
-      } catch (error) {
-        throw new Error(getErrorMessage(error));
-      }
-    },
-    updateSeries: async (id: string, mode: "single" | "future" | "all", data: any) => {
-      try {
-        await serviceManager.updateSeries(id, mode, data);
-        await load();
-      } catch (error) {
-        throw new Error(getErrorMessage(error));
-      }
-    }
   };
 }

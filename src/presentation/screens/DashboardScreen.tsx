@@ -9,7 +9,7 @@ import { useDashboard } from "@/src/presentation/hooks/useDashboard";
 import { useFocusEffect } from "@react-navigation/native";
 import { Colors, Spacing } from "@/constants/theme";
 import { AppointmentCard } from "@/src/presentation/components/AppointmentCard";
-import { AppointmentRepository } from "@/src/infrastructure/repositories/AppointmentRepository";
+import { AppointmentService } from "@/src/application/services/AppointmentService";
 import { AppointmentWithDetails } from "@/src/domain/entities/Appointment";
 import { EmptyState } from "@/src/presentation/components/EmptyState";
 import Animated, { FadeInDown } from "react-native-reanimated";
@@ -29,14 +29,8 @@ export default function DashboardScreen() {
   useEffect(() => {
     if (activeFilter === "next") {
       const fetchNext = async () => {
-        const repo = new AppointmentRepository();
-        const upcoming = await repo.findUpcoming();
-        const now = new Date();
-        const next = upcoming.find((a: AppointmentWithDetails) => {
-          const endTime = new Date(new Date(a.date).getTime() + a.durationMinutes * 60000);
-          return a.status === "pending" && endTime > now;
-        });
-        setNextAppointment(next || null);
+        const next = await new AppointmentService().getNextAppointment();
+        setNextAppointment(next);
         if (next) {
           setSelectedDate(new Date(next.date));
         }

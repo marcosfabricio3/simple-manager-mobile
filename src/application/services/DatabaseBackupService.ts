@@ -1,49 +1,84 @@
 import { encryptionService } from "@/src/application/services/EncryptionService";
-import { db, reinitializeDatabase } from "@/src/infrastructure/database/database";
+import { localDateKey } from "@/src/application/utils/dateKey";
+import {
+  closeDatabase,
+  db,
+  reinitializeDatabase,
+} from "@/src/infrastructure/database/database";
 import {
   Language,
   translations,
 } from "@/src/presentation/translations/translations";
+import CryptoJS from "crypto-js";
+import * as Crypto from "expo-crypto";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
-import * as Crypto from "expo-crypto";
-import CryptoJS from "crypto-js";
 import { Alert, BackHandler, Platform } from "react-native";
+import { IntegrityError, open, seal, SealedBlob } from "./cryptoBlob";
 
 const DB_NAME = "simple_manager.db";
 const BACKUP_EXTENSION = ".smb";
-const BUNDLE_VERSION = 3; // Upgraded version for SJCL/CryptoJS
-const PBKDF2_ITERATIONS = 10000; // Adjusted for JS performance balance
 
-// ---------------------------------------------------------------------------
-// Backup bundle type
-// ---------------------------------------------------------------------------
+/** v4: the whole file is encrypted. v3 (old): only the key was; still importable. */
+const BUNDLE_VERSION = 4;
+const OLDEST_SUPPORTED_VERSION = 3;
+
+/**
+ * Work factor for turning the passphrase into a key. Higher is safer against
+ * guessing but slower on the phone: PBKDF2 runs in JavaScript here and freezes
+ * the app while it works. Backups store the value they used, so this can be
+ * tuned later without breaking old files.
+ * Measured on an Android 14 emulator running Expo Go (a dev build, so slower than
+ * a release build): 50,000 rounds froze the app for ~47 s; hence 20,000.
+ */
+const PBKDF2_ITERATIONS = 20_000;
+/** Refuse absurd values from a hostile file, which would freeze the app. */
+const MIN_ACCEPTED_ITERATIONS = 1_000;
+const MAX_ACCEPTED_ITERATIONS = 2_000_000;
+
+export const MIN_BACKUP_PASSPHRASE_LENGTH = 10;
+
+/** First 15 bytes of every SQLite file ("SQLite format 3"), in Base64. */
+const SQLITE_HEADER_BASE64 = "U1FMaXRlIGZvcm1hdCAz";
+
+interface KdfParams {
+  algorithm: "PBKDF2";
+  hash: "SHA256";
+  iterations: number;
+  salt: string;
+}
 
 interface BackupBundle {
   version: number;
   app: string;
   exportedAt: string;
-  kdf: {
-    algorithm: "PBKDF2";
-    hash: "SHA256";
-    iterations: number;
-    salt: string;
-  };
-  encKey: {
-    iv: string;
-    ciphertext: string;
-  };
-  database: string;
+  kdf: KdfParams;
+  /** v4 */
+  key?: SealedBlob;
+  database?: SealedBlob | string;
+  /** v3 (old): master key wrapped with AES-CBC, no integrity check */
+  encKey?: { iv: string; ciphertext: string };
 }
 
-// ---------------------------------------------------------------------------
-// DatabaseBackupService
-// ---------------------------------------------------------------------------
+type BackupErrorCode = "incompatible" | "wrongPassword" | "corrupt";
+
+class BackupError extends Error {
+  constructor(public readonly code: BackupErrorCode) {
+    super(`Backup error: ${code}`);
+  }
+}
 
 export class DatabaseBackupService {
+  constructor(private readonly iterations: number = PBKDF2_ITERATIONS) {}
+
   private t(lang: Language) {
     return translations[lang];
+  }
+
+  /** Lets the screen draw the loading indicator before the heavy work freezes it. */
+  private yieldToUi(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 50));
   }
 
   private get dbPath(): string {
@@ -51,13 +86,15 @@ export class DatabaseBackupService {
     return `${FileSystem.documentDirectory}SQLite/${DB_NAME}`;
   }
 
-  /**
-   * Derives a KEK (Key Encryption Key) from a passphrase using PBKDF2.
-   */
-  private deriveKek(passphrase: string, salt: string): CryptoJS.lib.WordArray {
+  /** Turns a passphrase into a 256-bit key (the KEK) with PBKDF2. */
+  private deriveKek(
+    passphrase: string,
+    salt: string,
+    iterations: number,
+  ): CryptoJS.lib.WordArray {
     return CryptoJS.PBKDF2(passphrase, CryptoJS.enc.Base64.parse(salt), {
       keySize: 256 / 32,
-      iterations: PBKDF2_ITERATIONS,
+      iterations,
       hasher: CryptoJS.algo.SHA256,
     });
   }
@@ -68,7 +105,13 @@ export class DatabaseBackupService {
   ): Promise<void> {
     const { backup, common } = this.t(language);
 
+    if (passphrase.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
+      Alert.alert(common.error, backup.passwordTooShort);
+      return;
+    }
+
     try {
+      await this.yieldToUi();
       const fileInfo = await FileSystem.getInfoAsync(this.dbPath);
       if (!fileInfo.exists) {
         Alert.alert(common.error, backup.noDatabase);
@@ -81,24 +124,14 @@ export class DatabaseBackupService {
         encoding: FileSystem.EncodingType.Base64,
       });
 
-      // 1. Generate random salt using expo-crypto (stable entropy source)
-      const saltBytes = await Crypto.getRandomBytesAsync(16);
-      const salt = CryptoJS.lib.WordArray.create(saltBytes as any).toString(CryptoJS.enc.Base64);
-      
-      // 2. Derive KEK
-      const kek = this.deriveKek(passphrase, salt);
+      const salt = CryptoJS.lib.WordArray.create(
+        (await Crypto.getRandomBytesAsync(16)) as any,
+      ).toString(CryptoJS.enc.Base64);
+      const kek = this.deriveKek(passphrase, salt, this.iterations);
 
-      // 3. Get master key and wrap it
+      // The database file AND the key that opens its encrypted columns are both
+      // sealed, so the file alone reveals nothing (notes, payment details, etc).
       const rawKeyBase64 = await encryptionService.exportRawMasterKey();
-      
-      // Encrypt the master key using AES
-      const ivBytes = await Crypto.getRandomBytesAsync(16);
-      const iv = CryptoJS.lib.WordArray.create(ivBytes as any);
-      const encrypted = CryptoJS.AES.encrypt(rawKeyBase64, kek, {
-        iv: iv,
-        mode: CryptoJS.mode.CBC,
-        padding: CryptoJS.pad.Pkcs7
-      });
 
       const bundle: BackupBundle = {
         version: BUNDLE_VERSION,
@@ -107,23 +140,18 @@ export class DatabaseBackupService {
         kdf: {
           algorithm: "PBKDF2",
           hash: "SHA256",
-          iterations: PBKDF2_ITERATIONS,
-          salt: salt,
+          iterations: this.iterations,
+          salt,
         },
-        encKey: {
-          iv: iv.toString(CryptoJS.enc.Base64),
-          ciphertext: encrypted.toString(),
-        },
-        database: dbBase64,
+        key: await seal(CryptoJS.enc.Utf8.parse(rawKeyBase64), kek),
+        database: await seal(CryptoJS.enc.Base64.parse(dbBase64), kek),
       };
 
-      const bundleJson = JSON.stringify(bundle);
-      const backupDate = new Date().toISOString().split("T")[0];
-      const exportFileName = `simple_manager_${backupDate}${BACKUP_EXTENSION}`;
+      const exportFileName = `simple_manager_${localDateKey(new Date())}${BACKUP_EXTENSION}`;
       // @ts-ignore
       const exportPath = `${FileSystem.cacheDirectory}${exportFileName}`;
 
-      await FileSystem.writeAsStringAsync(exportPath, bundleJson, {
+      await FileSystem.writeAsStringAsync(exportPath, JSON.stringify(bundle), {
         // @ts-ignore
         encoding: FileSystem.EncodingType.UTF8,
       });
@@ -143,6 +171,155 @@ export class DatabaseBackupService {
     }
   }
 
+  /**
+   * Opens a backup file and checks everything BEFORE touching the real
+   * database: password, integrity and that the content really is SQLite.
+   */
+  private unpack(
+    bundleJson: string,
+    passphrase: string,
+  ): { rawKeyBase64: string; dbBase64: string } {
+    let bundle: BackupBundle;
+    try {
+      bundle = JSON.parse(bundleJson);
+    } catch {
+      throw new BackupError("corrupt");
+    }
+
+    if (
+      !bundle ||
+      bundle.app !== "simple-manager" ||
+      typeof bundle.version !== "number" ||
+      bundle.version < OLDEST_SUPPORTED_VERSION ||
+      bundle.version > BUNDLE_VERSION
+    ) {
+      throw new BackupError("incompatible");
+    }
+
+    const iterations = bundle.kdf?.iterations;
+    if (
+      typeof bundle.kdf?.salt !== "string" ||
+      !Number.isInteger(iterations) ||
+      iterations < MIN_ACCEPTED_ITERATIONS ||
+      iterations > MAX_ACCEPTED_ITERATIONS
+    ) {
+      throw new BackupError("corrupt");
+    }
+
+    const kek = this.deriveKek(passphrase, bundle.kdf.salt, iterations);
+    let rawKeyBase64: string;
+    let dbBase64: string;
+
+    if (bundle.version === 3) {
+      // Old format: the key is wrapped without an integrity check, so a wrong
+      // password can produce junk. The 32-byte length check catches that.
+      if (!bundle.encKey || typeof bundle.database !== "string") {
+        throw new BackupError("corrupt");
+      }
+      try {
+        rawKeyBase64 = CryptoJS.AES.decrypt(bundle.encKey.ciphertext, kek, {
+          iv: CryptoJS.enc.Base64.parse(bundle.encKey.iv),
+          mode: CryptoJS.mode.CBC,
+          padding: CryptoJS.pad.Pkcs7,
+        }).toString(CryptoJS.enc.Utf8);
+      } catch {
+        throw new BackupError("wrongPassword");
+      }
+      dbBase64 = bundle.database;
+    } else {
+      if (!bundle.key || typeof bundle.database !== "object" || !bundle.database) {
+        throw new BackupError("corrupt");
+      }
+      try {
+        rawKeyBase64 = open(bundle.key, kek).toString(CryptoJS.enc.Utf8);
+        dbBase64 = open(bundle.database, kek).toString(CryptoJS.enc.Base64);
+      } catch (error) {
+        // The authentication check fails for a wrong password and for a damaged file alike.
+        throw new BackupError(error instanceof IntegrityError ? "wrongPassword" : "corrupt");
+      }
+    }
+
+    if (!rawKeyBase64 || CryptoJS.enc.Base64.parse(rawKeyBase64).sigBytes !== 32) {
+      throw new BackupError("wrongPassword");
+    }
+    if (!dbBase64.startsWith(SQLITE_HEADER_BASE64)) {
+      throw new BackupError("corrupt");
+    }
+
+    return { rawKeyBase64, dbBase64 };
+  }
+
+  /**
+   * Swaps the database file for the restored one. The current database is kept
+   * as a .bak copy until the new one is confirmed healthy; any failure puts the
+   * old database back, and the key is only replaced as the very last step.
+   */
+  private async replaceDatabase(rawKeyBase64: string, dbBase64: string): Promise<void> {
+    // @ts-ignore
+    const dbDirectory = `${FileSystem.documentDirectory}SQLite`;
+    const tempPath = `${this.dbPath}.restore`;
+    const backupPath = `${this.dbPath}.bak`;
+    const sidecars = [`${this.dbPath}-wal`, `${this.dbPath}-shm`];
+    const remove = (path: string) => FileSystem.deleteAsync(path, { idempotent: true });
+
+    await FileSystem.makeDirectoryAsync(dbDirectory, { intermediates: true });
+    // Written first, aside: if this fails nothing has been touched.
+    await FileSystem.writeAsStringAsync(tempPath, dbBase64, {
+      // @ts-ignore
+      encoding: FileSystem.EncodingType.Base64,
+    });
+
+    const hadDatabase = (await FileSystem.getInfoAsync(this.dbPath)).exists;
+    // Rolling back is only safe once the safety copy really exists.
+    let safetyCopyReady = false;
+    let originalTouched = false;
+    try {
+      try {
+        await db.execAsync("PRAGMA wal_checkpoint(FULL);");
+      } catch {
+        // Nothing to checkpoint if the database is not open.
+      }
+      closeDatabase();
+
+      if (hadDatabase) {
+        await remove(backupPath);
+        await FileSystem.copyAsync({ from: this.dbPath, to: backupPath });
+        safetyCopyReady = true;
+      }
+      originalTouched = true;
+      await Promise.all(sidecars.map(remove));
+      await remove(this.dbPath);
+      await FileSystem.moveAsync({ from: tempPath, to: this.dbPath });
+
+      const reopened = reinitializeDatabase();
+      const row = await reopened.getFirstAsync<Record<string, string>>(
+        "PRAGMA quick_check",
+      );
+      if (Object.values(row ?? {})[0] !== "ok") {
+        throw new Error("Restored database failed the integrity check");
+      }
+
+      await encryptionService.importRawMasterKey(rawKeyBase64);
+    } catch (error) {
+      // Put the previous database back so the user loses nothing. If nothing
+      // was touched yet, the original is still in place and needs no repair.
+      closeDatabase();
+      if (originalTouched && (safetyCopyReady || !hadDatabase)) {
+        await Promise.all(sidecars.map(remove));
+        await remove(this.dbPath);
+        if (safetyCopyReady) {
+          await FileSystem.moveAsync({ from: backupPath, to: this.dbPath });
+        }
+      }
+      reinitializeDatabase();
+      throw error;
+    } finally {
+      await remove(tempPath);
+    }
+
+    await remove(backupPath);
+  }
+
   async importSecureBackup(
     fileUri: string,
     passphrase: string,
@@ -151,62 +328,14 @@ export class DatabaseBackupService {
     const { backup, common } = this.t(language);
 
     try {
+      await this.yieldToUi();
       const bundleJson = await FileSystem.readAsStringAsync(fileUri, {
         // @ts-ignore
         encoding: FileSystem.EncodingType.UTF8,
       });
 
-      const bundle: BackupBundle = JSON.parse(bundleJson);
-
-      if (bundle.app !== "simple-manager") {
-        Alert.alert(common.attention, backup.incompatibleVersion);
-        return;
-      }
-
-      // Handle legacy versions if needed, but here we focus on fixing current
-      if (bundle.version < 3) {
-        Alert.alert(common.error, "Este respaldo es de una versión antigua no compatible.");
-        return;
-      }
-
-      // 1. Derive KEK
-      const kek = this.deriveKek(passphrase, bundle.kdf.salt);
-
-      // 2. Unwrap key
-      let rawKeyBase64: string;
-      try {
-        const decrypted = CryptoJS.AES.decrypt(bundle.encKey.ciphertext, kek, {
-          iv: CryptoJS.enc.Base64.parse(bundle.encKey.iv),
-          mode: CryptoJS.mode.CBC,
-          padding: CryptoJS.pad.Pkcs7
-        });
-        rawKeyBase64 = decrypted.toString(CryptoJS.enc.Utf8);
-        
-        if (!rawKeyBase64) throw new Error("Decryption failed");
-      } catch {
-        Alert.alert(backup.wrongPassword, backup.wrongPasswordMsg);
-        return;
-      }
-
-      // 3. Restore DB
-      reinitializeDatabase(); // Closes AND reopens the reference
-
-      // @ts-ignore
-      const dbDirectory = `${FileSystem.documentDirectory}SQLite`;
-      await FileSystem.makeDirectoryAsync(dbDirectory, { intermediates: true });
-
-      await FileSystem.writeAsStringAsync(this.dbPath, bundle.database, {
-        // @ts-ignore
-        encoding: FileSystem.EncodingType.Base64,
-      });
-
-      try {
-        await FileSystem.deleteAsync(`${this.dbPath}-wal`, { idempotent: true });
-        await FileSystem.deleteAsync(`${this.dbPath}-shm`, { idempotent: true });
-      } catch {}
-
-      // 4. Restore Master Key
-      await encryptionService.importRawMasterKey(rawKeyBase64);
+      const { rawKeyBase64, dbBase64 } = this.unpack(bundleJson, passphrase);
+      await this.replaceDatabase(rawKeyBase64, dbBase64);
 
       Alert.alert(backup.importSuccess, backup.importSuccessMsg, [
         {
@@ -217,6 +346,16 @@ export class DatabaseBackupService {
         },
       ]);
     } catch (error) {
+      if (error instanceof BackupError) {
+        if (error.code === "wrongPassword") {
+          Alert.alert(backup.wrongPassword, backup.wrongPasswordMsg);
+        } else if (error.code === "incompatible") {
+          Alert.alert(common.attention, backup.incompatibleVersion);
+        } else {
+          Alert.alert(common.error, backup.importError);
+        }
+        return;
+      }
       console.error("[DatabaseBackupService] import failed:", error);
       Alert.alert(common.error, backup.importError);
     }

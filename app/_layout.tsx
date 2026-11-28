@@ -14,6 +14,7 @@ import { useEffect } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { AppointmentService } from "@/src/application/services/AppointmentService";
 import { initDatabase } from "@/src/infrastructure/database/initDatabase";
 import { ExpoNotificationService } from "@/src/infrastructure/services/ExpoNotificationService";
 
@@ -32,16 +33,16 @@ export default function RootLayout() {
   const { darkMode } = useSettingsStore();
   const colors = Colors[darkMode ? "dark" : "light"];
 
+  // Phones cap how many reminders an app can hold, so long series only get
+  // their nearest ones; bring back the next pending ones on every start.
   useEffect(() => {
-    // Hidden delay to simulate loading or wait for other resources
-    const prepare = async () => {
-      try {
-        await new Promise(resolve => setTimeout(resolve, 500));
-      } finally {
-        await SplashScreen.hideAsync();
-      }
-    };
-    prepare();
+    new AppointmentService()
+      .refreshReminders()
+      .catch((error) => console.error("[RootLayout] refreshReminders failed:", error));
+  }, []);
+
+  useEffect(() => {
+    SplashScreen.hideAsync();
   }, []);
 
   // Sync the Android system navigation bar color with the app theme.
@@ -61,7 +62,6 @@ export default function RootLayout() {
                   name="onboarding"
                   options={{ headerShown: false }}
                 />
-                <Stack.Screen name="modal" options={{ presentation: "modal" }} />
               </Stack>
             </AuthGuard>
           </ToastProvider>

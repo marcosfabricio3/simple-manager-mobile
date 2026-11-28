@@ -2,6 +2,7 @@ import { useToast } from "@/components/context/ToastContext";
 import { Colors } from "@/constants/theme";
 import { AppointmentService } from "@/src/application/services/AppointmentService";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
+import { parseOptionalPrice } from "@/src/application/utils/price";
 import { Client } from "@/src/domain/entities/Client";
 import { ClientSelector } from "@/src/presentation/components/ClientSelector";
 import { useClients } from "@/src/presentation/hooks/useClients";
@@ -14,7 +15,6 @@ import {
   ActivityIndicator,
   Button,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   ScrollView,
   StatusBar,
@@ -28,13 +28,11 @@ import { useSafeTopPadding } from "@/src/presentation/hooks/useSafeTopPadding";
 import { AppointmentRepository } from "../../infrastructure/repositories/AppointmentRepository";
 import { SelectedService } from "@/src/application/services/AppointmentService";
 import { Service } from "@/src/domain/entities/Service";
-import { useAppointments } from "@/src/presentation/hooks/useAppointments";
 import { AppointmentWithDetails } from "@/src/domain/entities/Appointment";
 import { useAppointmentActions } from "@/src/presentation/hooks/useAppointmentActions";
 
 export default function EditAppointmentScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { updateSeries, removeSeries, load: loadAll } = useAppointments();
   const { darkMode } = useSettingsStore();
 
   const theme = darkMode ? "dark" : "light";
@@ -62,8 +60,6 @@ export default function EditAppointmentScreen() {
 
   const [isLoading, setIsLoading] = useState(true);
   const [appointment, setAppointment] = useState<AppointmentWithDetails | null>(null);
-  const [showSeriesModal, setShowSeriesModal] = useState(false);
-  const [pendingOp, setPendingOp] = useState<"update" | "delete" | null>(null);
 
   const formatTime24h = (d: Date) => {
     return (
@@ -140,16 +136,7 @@ export default function EditAppointmentScreen() {
     setCustomPrices((prev) => ({ ...prev, [serviceId]: price }));
   };
 
-  const handleSave = async (mode: "single" | "future" | "all" = "single") => {
-    // If it's a series and no mode was selected yet, show modal (DISABLED for now)
-    /*
-    if (appointment?.seriesId && appointment.recurrence !== "none" && !pendingOp) {
-      setPendingOp("update");
-      setShowSeriesModal(true);
-      return;
-    }
-    */
-
+  const handleSave = async () => {
     setIsSubmitting(true);
     try {
       if (!id) throw new Error(t.appointments.idMissing);
@@ -179,31 +166,18 @@ export default function EditAppointmentScreen() {
         throw new Error(t.appointments.endAfterStart);
       }
 
-      const servicesToSave: SelectedService[] = selectedServices.map((s) => {
-        const customPrice = customPrices[s.id];
-        return {
-          serviceId: s.id,
-          price: customPrice ? parseFloat(customPrice) : null,
-        };
-      });
+      const servicesToSave: SelectedService[] = selectedServices.map((s) => ({
+        serviceId: s.id,
+        price: parseOptionalPrice(customPrices[s.id], t.services.priceInvalid),
+      }));
 
-      const service = new AppointmentService();
-      if (appointment?.seriesId && mode !== "single") {
-        await updateSeries(id, mode, {
-          date: combinedDate.toISOString(),
-          durationMinutes: durNum,
-          services: servicesToSave,
-          notes,
-        });
-      } else {
-        await service.update(
-          id,
-          combinedDate.toISOString(),
-          durNum,
-          servicesToSave,
-          notes,
-        );
-      }
+      await new AppointmentService().update(
+        id,
+        combinedDate.toISOString(),
+        durNum,
+        servicesToSave,
+        notes,
+      );
 
       addToast(t.appointments.updateSuccess, "success");
       if (router.canGoBack()) {
@@ -215,7 +189,6 @@ export default function EditAppointmentScreen() {
       addToast(error instanceof Error ? error.message : t.common.error, "error");
     } finally {
       setIsSubmitting(false);
-      setPendingOp(null);
     }
   };
 
@@ -529,7 +502,7 @@ export default function EditAppointmentScreen() {
         <View style={{ marginBottom: 40, marginTop: 10 }}>
           <TouchableOpacity
             activeOpacity={0.8}
-            onPress={() => handleSave("single")}
+            onPress={handleSave}
             disabled={isSubmitting}
             style={{
               backgroundColor: colors.primary,
@@ -544,79 +517,11 @@ export default function EditAppointmentScreen() {
             }}
           >
             <Text style={{ color: "white", fontWeight: "800", fontSize: 16 }}>
-              {isSubmitting && pendingOp === "update" ? t.appointments.saving : t.appointments.saveCmd}
+              {isSubmitting ? t.appointments.saving : t.appointments.saveCmd}
             </Text>
           </TouchableOpacity>
         </View>
 
-        {/* Modal for series management - Hidden for now */}
-        {/*
-        <Modal
-          visible={showSeriesModal}
-          transparent
-          animationType="fade"
-          onRequestClose={() => {
-            setShowSeriesModal(false);
-            setPendingOp(null);
-          }}
-        >
-          <View style={styles.modalOverlay}>
-            <View style={[styles.modalContent, { backgroundColor: colors.card }]}>
-              <Text style={[styles.modalTitle, { color: colors.text }]}>
-                {pendingOp === "update" ? t.appointments.editSeriesTitle : t.appointments.deleteSeriesTitle}
-              </Text>
-              <Text style={[styles.modalMsg, { color: colors.subtext }]}>
-                {t.appointments.deleteSeriesMsg}
-              </Text>
-
-              <View style={styles.modalOptions}>
-                <TouchableOpacity
-                  style={[styles.modalOption, { borderBottomColor: colors.border }]}
-                  onPress={() => {
-                    setShowSeriesModal(false);
-                    if (pendingOp === "update") handleSave("single");
-                    else handleDelete("single");
-                  }}
-                >
-                  <Text style={[styles.modalOptionText, { color: colors.primary }]}>{t.appointments.optionSingle}</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.modalOption, { borderBottomColor: colors.border }]}
-                  onPress={() => {
-                    setShowSeriesModal(false);
-                    if (pendingOp === "update") handleSave("future");
-                    else handleDelete("future");
-                  }}
-                >
-                  <Text style={[styles.modalOptionText, { color: colors.primary }]}>{t.appointments.optionFuture}</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.modalOption}
-                  onPress={() => {
-                    setShowSeriesModal(false);
-                    if (pendingOp === "update") handleSave("all");
-                    else handleDelete("all");
-                  }}
-                >
-                  <Text style={[styles.modalOptionText, { color: colors.primary }]}>{t.appointments.optionAll}</Text>
-                </TouchableOpacity>
-              </View>
-
-              <TouchableOpacity
-                style={styles.modalCancel}
-                onPress={() => {
-                  setShowSeriesModal(false);
-                  setPendingOp(null);
-                }}
-              >
-                <Text style={{ color: colors.subtext, fontWeight: "600" }}>{t.common?.cancel || "Cancelar"}</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </Modal>
-        */}
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -718,45 +623,5 @@ const styles = StyleSheet.create({
     fontSize: 14,
     width: 80,
     textAlign: "right",
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.5)",
-    justifyContent: "center",
-    padding: 20,
-  },
-  modalContent: {
-    borderRadius: 20,
-    padding: 24,
-    alignItems: "center",
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: "800",
-    marginBottom: 12,
-    textAlign: "center",
-  },
-  modalMsg: {
-    fontSize: 16,
-    textAlign: "center",
-    marginBottom: 24,
-    lineHeight: 22,
-  },
-  modalOptions: {
-    width: "100%",
-    marginBottom: 20,
-  },
-  modalOption: {
-    paddingVertical: 16,
-    width: "100%",
-    alignItems: "center",
-    borderBottomWidth: 1,
-  },
-  modalOptionText: {
-    fontSize: 18,
-    fontWeight: "700",
-  },
-  modalCancel: {
-    padding: 12,
   },
 });

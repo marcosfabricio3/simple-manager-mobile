@@ -8,6 +8,7 @@ import { MaterialIcons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import React, { useEffect, useState } from "react";
 import { useServices } from "@/src/presentation/hooks/useServices";
+import { localDateKey } from "@/src/application/utils/dateKey";
 import { PaymentMethodModal } from "./PaymentMethodModal";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import {
@@ -86,7 +87,7 @@ export function ClientProfileModal({
     currentStatus: "paid" | "unpaid",
     paymentMethod?: string,
     paymentMethodDetails?: string,
-    isFacturado: boolean = true
+    isFacturado?: boolean
   ) => {
     try {
       const newStatus = currentStatus === "paid" ? "unpaid" : "paid";
@@ -173,8 +174,8 @@ export function ClientProfileModal({
 
     // Filter by Date
     if (dateFilter) {
-      const filterStr = dateFilter.toISOString().split("T")[0];
-      result = result.filter((app) => app.date.startsWith(filterStr));
+      const filterStr = localDateKey(dateFilter);
+      result = result.filter((app) => localDateKey(app.date) === filterStr);
     }
 
     // Sort

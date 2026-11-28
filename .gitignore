@@ -41,3 +41,11 @@ app-example
 # generated native folders
 /ios
 /android
+
+# IDE settings and caches (machine specific)
+.idea/
+
+# local test and compiler output
+*.log
+/err*.txt
+/ts_errors.txt

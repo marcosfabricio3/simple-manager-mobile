@@ -52,7 +52,7 @@ export function useAppointmentActions() {
     onRefresh?: () => void,
     paymentMethod?: string,
     paymentMethodDetails?: string,
-    isFacturado: boolean = true
+    isFacturado?: boolean
   ) => {
     const newStatus = appointment.paymentStatus === "paid" ? "unpaid" : "paid";
     try {

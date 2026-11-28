@@ -3,6 +3,9 @@ import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
 export class ExpoNotificationService implements INotificationService {
+  // Once granted, scheduling a batch of reminders does not ask the system again each time.
+  private permissionGranted = false;
+
   constructor() {
     this.setupNotificationHandler();
   }
@@ -21,6 +24,8 @@ export class ExpoNotificationService implements INotificationService {
   }
 
   async requestPermissionsAsync(): Promise<boolean> {
+    if (this.permissionGranted) return true;
+
     try {
       let { status } = await Notifications.getPermissionsAsync();
       let finalStatus = status;
@@ -35,6 +40,7 @@ export class ExpoNotificationService implements INotificationService {
         console.error("Failed to get permission for local notification!");
         return false;
       }
+      this.permissionGranted = true;
       return true;
     } catch (e) {
       console.warn("Notification permissions check failed (likely Expo Go limitations):", e);
