@@ -1,4 +1,4 @@
-import { ColorValue, KeyboardAvoidingView, ScrollView, StyleSheet, Text, TouchableOpacity, View, RefreshControl, StatusBar, Platform, FlatList } from "react-native";
+import { AppState, ColorValue, KeyboardAvoidingView, ScrollView, StyleSheet, Text, TouchableOpacity, View, RefreshControl, StatusBar, Platform, FlatList } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useMemo, useCallback, useState, useEffect } from "react";
@@ -17,6 +17,19 @@ import Animated, { FadeInDown } from "react-native-reanimated";
 export default function DashboardScreen() {
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [activeFilter, setActiveFilter] = useState<"none" | "pending" | "cancelled" | "next">("none");
+  // Keeps "pending" / "past" in step with the clock: every 10s, and right away
+  // when the app returns to the foreground (timers pause while it is in background).
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 10000);
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") setNow(new Date());
+    });
+    return () => {
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, []);
   const { todayAppointments, loading, refresh } = useDashboard(selectedDate);
   const { darkMode, language, tutorialStep } = useSettingsStore();
   const { t } = useI18n();
@@ -49,8 +62,13 @@ export default function DashboardScreen() {
   const colors = Colors[theme];
 
   const { stats, displayAppointments, displayDateLabel } = useMemo(() => {
-    const now = new Date();
-    const pending = todayAppointments.filter((a) => a.status === "pending");
+    // Pending = not cancelled and not over yet. Nothing marks attended or paid
+    // appointments as "completed", so status alone would keep them pending forever.
+    const pending = todayAppointments.filter(
+      (a) =>
+        a.status === "pending" &&
+        new Date(new Date(a.date).getTime() + a.durationMinutes * 60000) >= now,
+    );
     const cancelled = todayAppointments.filter((a) => a.status === "cancelled");
 
     let filtered = todayAppointments;
@@ -61,10 +79,7 @@ export default function DashboardScreen() {
     });
 
     if (activeFilter === "pending") {
-      filtered = pending.filter(a => {
-        const endTime = new Date(new Date(a.date).getTime() + a.durationMinutes * 60000);
-        return endTime >= now;
-      });
+      filtered = pending;
     } else if (activeFilter === "cancelled") {
       filtered = cancelled;
     } else if (activeFilter === "next") {
@@ -101,7 +116,7 @@ export default function DashboardScreen() {
       displayAppointments: mapped,
       displayDateLabel: label,
     };
-  }, [todayAppointments, t, activeFilter, nextAppointment, selectedDate, language]);
+  }, [todayAppointments, t, activeFilter, nextAppointment, selectedDate, language, now]);
 
   const MetricCard = ({
     title,

@@ -1,4 +1,5 @@
 import { useToast } from "@/components/context/ToastContext";
+import { APP_VERSION, LAST_UPDATE } from "@/constants/appInfo";
 import { Colors } from "@/constants/theme";
 import { DatabaseBackupService } from "@/src/application/services/DatabaseBackupService";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
@@ -308,6 +309,20 @@ export default function SettingsScreen() {
             type="action"
             destructive
             onPress={handleWipeData}
+          />
+          <SettingsItem
+            icon="clock.fill"
+            title={t.settings.lastUpdate}
+            subtitle={LAST_UPDATE}
+            type="action"
+            disabled={false}
+          />
+          <SettingsItem
+            icon="chevron.left.forwardslash.chevron.right"
+            title={t.settings.version}
+            subtitle={APP_VERSION}
+            type="action"
+            hideSeparator
           />
         </View>
       </ScrollView>

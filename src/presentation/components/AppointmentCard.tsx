@@ -74,6 +74,17 @@ export function AppointmentCard({
     );
   };
 
+  const PaymentBadge = ({ paid }: { paid: boolean }) => {
+    const color = paid ? colors.success : colors.warning ?? colors.subtext;
+    return (
+      <View style={[styles.badge, { backgroundColor: color + "20" }]}>
+        <Text style={[styles.badgeText, { color }]}>
+          {paid ? t.appointments.paid : t.appointments.unpaid}
+        </Text>
+      </View>
+    );
+  };
+
   if (concise) {
     return (
       <View
@@ -184,7 +195,12 @@ export function AppointmentCard({
             )}
           </View>
         </View>
-        <StatusBadge status={appointment.status} />
+        <View style={{ alignItems: "flex-end", gap: Spacing.xs }}>
+          <StatusBadge status={appointment.status} />
+          {appointment.status !== "cancelled" && (
+            <PaymentBadge paid={appointment.paymentStatus === "paid"} />
+          )}
+        </View>
       </View>
 
       <View style={styles.details}>

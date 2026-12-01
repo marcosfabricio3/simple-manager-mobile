@@ -1,0 +1,33 @@
+name: Release
+
+# Tag v1.2.3        -> tests + OTA update (client gets it on next app open)
+# Tag v1.2.3-native -> tests + OTA update + new APK build (native changes)
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Versions match the tag
+        run: node scripts/check-version.js "${{ github.ref_name }}"
+        if: startsWith(github.ref, 'refs/tags/')
+      - run: npx tsc --noEmit
+      - run: npx jest --ci
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - name: Publish OTA update
+        run: eas update --channel production --message "${{ github.ref_name }}" --non-interactive
+      - name: Build APK (native changes only)
+        if: endsWith(github.ref_name, '-native') || github.event_name == 'workflow_dispatch'
+        run: eas build --platform android --profile preview --non-interactive --no-wait
