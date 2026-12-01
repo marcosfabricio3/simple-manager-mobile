@@ -1,6 +1,5 @@
 import { INotificationService } from "@/src/domain/services/INotificationService";
 import * as Notifications from "expo-notifications";
-import { Platform } from "react-native";
 
 export class ExpoNotificationService implements INotificationService {
   // Once granted, scheduling a batch of reminders does not ask the system again each time.

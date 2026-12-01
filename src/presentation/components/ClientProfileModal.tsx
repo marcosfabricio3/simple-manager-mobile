@@ -1,3 +1,4 @@
+import { isStillPending } from "@/src/application/utils/appointmentTime";
 import { Colors } from "@/constants/theme";
 import { AppointmentService } from "@/src/application/services/AppointmentService";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
@@ -533,7 +534,7 @@ export function ClientProfileModal({
                           item.status === "completed"
                             ? styles.badgeSuccess
                             : item.status === "pending"
-                              ? new Date(item.date) > new Date()
+                              ? isStillPending(item)
                                 ? styles.badgeWarning
                                 : styles.badgeError
                               : styles.badgeError,
@@ -545,7 +546,7 @@ export function ClientProfileModal({
                             styles.badgeText,
                             { color: darkMode ? colors.text : "#424242" },
                             item.status === "pending" &&
-                            new Date(item.date) < new Date()
+                            !isStillPending(item)
                               ? { color: "#D32F2F" }
                               : null,
                           ]}
@@ -553,7 +554,7 @@ export function ClientProfileModal({
                           {item.status === "completed"
                             ? t.clientProfile.completed
                             : item.status === "pending"
-                              ? new Date(item.date) > new Date()
+                              ? isStillPending(item)
                                 ? t.clientProfile.pending
                                 : t.clientProfile.expired
                               : t.clientProfile.cancelled}

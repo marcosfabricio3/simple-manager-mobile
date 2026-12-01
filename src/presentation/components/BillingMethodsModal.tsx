@@ -2,7 +2,7 @@ import { Colors } from "@/constants/theme";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
 import { useI18n } from "@/src/presentation/translations/useI18n";
 import { MaterialIcons } from "@expo/vector-icons";
-import React, { useEffect, useState } from "react";
+import React from "react";
 import {
   Modal,
   StyleSheet,

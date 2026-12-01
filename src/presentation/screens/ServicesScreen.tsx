@@ -101,7 +101,7 @@ export default function ServicesScreen() {
       setName("");
       setDefaultPrice("");
       setColor(PRESET_COLORS[0]);
-    } catch (error) {
+    } catch {
       addToast(t.common.error, "error");
     }
   };
@@ -128,7 +128,7 @@ export default function ServicesScreen() {
     try {
       await remove(id);
       addToast(t.services.deleteSuccess, "info");
-    } catch (error) {
+    } catch {
       addToast(t.services.deleteError, "error");
     }
   };

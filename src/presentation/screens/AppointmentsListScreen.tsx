@@ -1,7 +1,11 @@
 import { Colors } from "@/constants/theme";
+import { format, addMinutes, startOfWeek, addDays, subDays } from "date-fns";
+import { localDateKey } from "@/src/application/utils/dateKey";
+import { formatMoney } from "@/src/application/utils/price";
+import { WeekStrip } from "@/src/presentation/components/WeekStrip";
+import { WeekGrid } from "@/src/presentation/components/WeekGrid";
+import { MonthYearPicker } from "@/src/presentation/components/MonthYearPicker";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
-import { AppointmentCard } from "@/src/presentation/components/AppointmentCard";
-import { EmptyState } from "@/src/presentation/components/EmptyState";
 import { useMonthlyAppointments } from "@/src/presentation/hooks/useMonthlyAppointments";
 import { useI18n } from "@/src/presentation/translations/useI18n";
 import { MaterialIcons } from "@expo/vector-icons";
@@ -9,7 +13,6 @@ import { router, useFocusEffect } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import {
   Alert,
-  Platform,
   StatusBar,
   StyleSheet,
   Text,
@@ -42,17 +45,11 @@ LocaleConfig.locales['en'] = {
   dayNamesShort: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
   today: 'Today'
 };
-import { format, addMinutes, startOfWeek, addDays, subDays } from "date-fns";
-import { localDateKey } from "@/src/application/utils/dateKey";
-import { formatMoney } from "@/src/application/utils/price";
-import { WeekStrip } from "@/src/presentation/components/WeekStrip";
-import { WeekGrid } from "@/src/presentation/components/WeekGrid";
-import { MonthYearPicker } from "@/src/presentation/components/MonthYearPicker";
 
 type ViewMode = "day" | "week" | "month";
 
 export default function AppointmentsListScreen() {
-  const { appointments, loadMonth, loadRange, loading } = useMonthlyAppointments();
+  const { appointments, loadMonth, loadRange } = useMonthlyAppointments();
   const { deleteAppointmentWithPrompt, togglePaymentStatus } = useAppointmentActions();
   const { darkMode, language } = useSettingsStore();
   const { t } = useI18n();

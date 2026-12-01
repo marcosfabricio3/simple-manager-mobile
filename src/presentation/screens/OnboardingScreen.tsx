@@ -18,21 +18,10 @@ import {
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
 // ---------------------------------------------------------------------------
-// Slide content icons (Material)
-// ---------------------------------------------------------------------------
-const SLIDE_ICONS: Array<keyof typeof MaterialIcons.glyphMap> = [
-  "event-note",
-  "people-alt",
-  "lock",
-];
-
-const SLIDE_COLORS = ["#7C9CF5", "#A8DADC", "#34C759"];
-
-// ---------------------------------------------------------------------------
 // OnboardingScreen
 // ---------------------------------------------------------------------------
 export default function OnboardingScreen() {
-  const { darkMode, language, setHasSeenOnboarding, updateSettings } = useSettingsStore();
+  const { darkMode, language, updateSettings } = useSettingsStore();
   const colors = Colors[darkMode ? "dark" : "light"];
   const { t } = useI18n();
   const ob = t.onboarding;

@@ -57,6 +57,19 @@ describe("AppointmentService (Application Layer)", () => {
     expect(createdAppt.notes).toBe("First visit");
   });
 
+  it("removes the client it just created when the appointment cannot be saved", async () => {
+    mockApptRepoCreate.mockRejectedValue(new Error("disk full"));
+    const softDelete = jest
+      .spyOn(ClientRepository.prototype, "softDelete")
+      .mockResolvedValue(undefined);
+
+    await expect(
+      service.createWithClient("John Doe", "", new Date().toISOString(), 60, ["service-id-1"]),
+    ).rejects.toThrow("disk full");
+
+    expect(softDelete).toHaveBeenCalledWith(mockClientRepoCreate.mock.calls[0][0].id);
+  });
+
   it("should throw an error if client name is empty", async () => {
     const validIsoDate = new Date().toISOString();
     await expect(

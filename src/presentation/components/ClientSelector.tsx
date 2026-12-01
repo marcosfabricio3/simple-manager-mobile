@@ -1,7 +1,9 @@
 import { Colors } from "@/constants/theme";
 import { ClientService } from "@/src/application/services/ClientService";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
+import { realPhone } from "@/src/application/utils/phone";
 import { Client } from "@/src/domain/entities/Client";
+import { useI18n } from "@/src/presentation/translations/useI18n";
 import { MaterialIcons } from "@expo/vector-icons";
 import * as Crypto from "expo-crypto";
 import React, { useState } from "react";
@@ -30,6 +32,7 @@ export function ClientSelector({
   onClientCreated,
 }: Props) {
   const { darkMode } = useSettingsStore();
+  const { t } = useI18n();
   const theme = darkMode ? "dark" : "light";
   const colors = Colors[theme];
   const insets = useSafeAreaInsets();
@@ -54,7 +57,7 @@ export function ClientSelector({
     const newClient: Client = {
       id: Crypto.randomUUID(),
       name: newName.trim(),
-      phone: newPhone.trim() || "Sin teléfono",
+      phone: newPhone.trim(),
       createdAt: now,
       updatedAt: now,
       isDeleted: false,
@@ -238,7 +241,7 @@ export function ClientSelector({
                       <Text
                         style={[styles.clientPhone, { color: colors.subtext }]}
                       >
-                        {item.phone || "Sin teléfono"}
+                        {realPhone(item.phone) || t.clients.noPhone}
                       </Text>
                     </View>
                     {item.id === selectedClientId && (

@@ -9,7 +9,6 @@ import { useRecords } from "@/src/presentation/hooks/useRecords";
 import { useMemo, useState } from "react";
 import {
     Alert,
-    Button,
     FlatList,
     KeyboardAvoidingView,
     Platform,

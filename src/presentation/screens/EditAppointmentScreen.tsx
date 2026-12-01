@@ -1,6 +1,6 @@
 import { useToast } from "@/components/context/ToastContext";
 import { Colors } from "@/constants/theme";
-import { AppointmentService } from "@/src/application/services/AppointmentService";
+import { AppointmentService, SelectedService } from "@/src/application/services/AppointmentService";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
 import { parseOptionalPrice } from "@/src/application/utils/price";
 import { Client } from "@/src/domain/entities/Client";
@@ -26,10 +26,8 @@ import {
 } from "react-native";
 import { useSafeTopPadding } from "@/src/presentation/hooks/useSafeTopPadding";
 import { AppointmentRepository } from "../../infrastructure/repositories/AppointmentRepository";
-import { SelectedService } from "@/src/application/services/AppointmentService";
 import { Service } from "@/src/domain/entities/Service";
 import { AppointmentWithDetails } from "@/src/domain/entities/Appointment";
-import { useAppointmentActions } from "@/src/presentation/hooks/useAppointmentActions";
 
 export default function EditAppointmentScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -42,7 +40,6 @@ export default function EditAppointmentScreen() {
   const { clients, load: loadClients } = useClients();
   const { addToast } = useToast();
   const { t } = useI18n();
-  const { deleteAppointmentWithPrompt } = useAppointmentActions();
   const paddingTop = useSafeTopPadding();
 
   const [selectedClientId, setSelectedClientId] = useState<
@@ -59,7 +56,7 @@ export default function EditAppointmentScreen() {
   const [showEndTimePicker, setShowEndTimePicker] = useState(false);
 
   const [isLoading, setIsLoading] = useState(true);
-  const [appointment, setAppointment] = useState<AppointmentWithDetails | null>(null);
+  const [, setAppointment] = useState<AppointmentWithDetails | null>(null);
 
   const formatTime24h = (d: Date) => {
     return (
@@ -190,18 +187,6 @@ export default function EditAppointmentScreen() {
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const handleDeletePrompt = () => {
-    if (!id) return;
-    deleteAppointmentWithPrompt(id, () => {
-      addToast(t.appointments.deleteSuccess, "success");
-      if (router.canGoBack()) {
-        router.back();
-      } else {
-        router.replace("/(tabs)/appointments");
-      }
-    });
   };
 
   if (isLoading) {

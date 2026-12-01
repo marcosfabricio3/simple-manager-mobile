@@ -58,7 +58,7 @@ export function useClients() {
         const newClient: Client = {
           id: generateId(),
           name: name.trim(),
-          phone: phone.trim() || "Sin teléfono",
+          phone: phone.trim(),
           notes: notes?.trim() || undefined,
           createdAt: now,
           updatedAt: now,

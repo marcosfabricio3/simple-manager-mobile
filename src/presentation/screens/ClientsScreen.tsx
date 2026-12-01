@@ -1,6 +1,7 @@
 import { useToast } from "@/components/context/ToastContext";
 import { Colors } from "@/constants/theme";
 import { useSettingsStore } from "@/src/application/state/useSettingsStore";
+import { realPhone } from "@/src/application/utils/phone";
 import { Client } from "@/src/domain/entities/Client";
 import { ClientProfileModal } from "@/src/presentation/components/ClientProfileModal";
 import { EmptyState } from "@/src/presentation/components/EmptyState";
@@ -13,6 +14,8 @@ import {
   Alert,
   FlatList,
   KeyboardAvoidingView,
+  Modal,
+  Pressable,
   Platform,
   StatusBar,
   StyleSheet,
@@ -25,7 +28,7 @@ import { useSafeTopPadding } from "@/src/presentation/hooks/useSafeTopPadding";
 
 export default function ClientsScreen() {
   const { clients, create, remove, update, load } = useClients();
-  const { darkMode, language, tutorialStep } = useSettingsStore();
+  const { darkMode, tutorialStep } = useSettingsStore();
   const { t } = useI18n();
   const paddingTop = useSafeTopPadding();
 
@@ -35,6 +38,9 @@ export default function ClientsScreen() {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [notes, setNotes] = useState("");
+  const [formVisible, setFormVisible] = useState(false);
+  // Shown inside the modal: toasts are drawn behind a Modal on Android.
+  const [formError, setFormError] = useState("");
   const [editing, setEditing] = useState<Client | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [filterMode, setFilterMode] = useState<"all" | "new" | "old">("all");
@@ -54,8 +60,9 @@ export default function ClientsScreen() {
     const cleanPhone = phone.trim();
     const cleanNotes = notes.trim();
 
+    setFormError("");
     if (!cleanName) {
-      addToast(t.clients.nameRequired, "warning");
+      setFormError(t.clients.nameRequired);
       return;
     }
 
@@ -84,15 +91,27 @@ export default function ClientsScreen() {
       setName("");
       setPhone("");
       setNotes("");
+      setFormVisible(false);
     } catch (error) {
-      addToast(error instanceof Error ? error.message : "Error", "error");
+      setFormError(error instanceof Error ? error.message : "Error");
     }
   };
 
+  const closeForm = () => {
+    setFormError("");
+    setFormVisible(false);
+    setEditing(null);
+    setName("");
+    setPhone("");
+    setNotes("");
+  };
+
   const handleEdit = (client: Client) => {
+    setFormError("");
+    setFormVisible(true);
     setEditing(client);
     setName(client.name);
-    setPhone(client.phone || "");
+    setPhone(realPhone(client.phone));
     setNotes(client.notes || "");
   };
 
@@ -115,7 +134,7 @@ export default function ClientsScreen() {
     try {
       await remove(id);
       addToast(t.clients.deleteSuccess, "info");
-    } catch (error) {
+    } catch {
       addToast(t.clients.deleteError, "error");
     }
   };
@@ -180,83 +199,17 @@ export default function ClientsScreen() {
               </View>
             )}
 
-            <View
-              style={[
-                styles.form,
-                { backgroundColor: colors.card, borderColor: colors.border },
-              ]}
+            <TouchableOpacity
+              activeOpacity={0.8}
+              style={[styles.newClientBtn, { backgroundColor: colors.primary }]}
+              onPress={() => {
+                setFormError("");
+                setFormVisible(true);
+              }}
             >
-              <Text style={[styles.sectionLabel, { color: colors.subtext }]}>
-                {editing ? t.clients.editInfo : t.clients.newClient}
-              </Text>
-
-              <TextInput
-                placeholder={t.clients.fullName}
-                placeholderTextColor={colors.subtext + "80"}
-                value={name}
-                onChangeText={setName}
-                style={[
-                  styles.input,
-                  { borderColor: colors.border, color: colors.text },
-                ]}
-              />
-              <TextInput
-                placeholder={t.clients.phone}
-                placeholderTextColor={colors.subtext + "80"}
-                value={phone}
-                onChangeText={setPhone}
-                keyboardType="phone-pad"
-                style={[
-                  styles.input,
-                  { borderColor: colors.border, color: colors.text },
-                ]}
-              />
-              <TextInput
-                placeholder={t.clients.observations}
-                placeholderTextColor={colors.subtext + "80"}
-                value={notes}
-                onChangeText={setNotes}
-                multiline
-                numberOfLines={2}
-                style={[
-                  styles.input,
-                  styles.textArea,
-                  { borderColor: colors.border, color: colors.text },
-                ]}
-              />
-
-              <View style={styles.actionRow}>
-                <TouchableOpacity
-                  activeOpacity={0.8}
-                  style={[
-                    styles.submitBtn,
-                    { backgroundColor: colors.primary },
-                  ]}
-                  onPress={handleSubmit}
-                >
-                  <Text style={styles.submitBtnText}>
-                    {editing ? t.clients.saveChanges : t.clients.registerClient}
-                  </Text>
-                </TouchableOpacity>
-                {editing && (
-                  <TouchableOpacity
-                    onPress={() => {
-                      setEditing(null);
-                      setName("");
-                      setPhone("");
-                      setNotes("");
-                    }}
-                    style={[styles.cancelBtn, { borderColor: colors.border }]}
-                  >
-                    <Text
-                      style={[styles.cancelBtnText, { color: colors.subtext }]}
-                    >
-                      {t.clients.cancel}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            </View>
+              <MaterialIcons name="person-add" size={20} color="#fff" />
+              <Text style={styles.submitBtnText}>{t.clients.newClient}</Text>
+            </TouchableOpacity>
 
             <View
               style={[
@@ -346,7 +299,7 @@ export default function ClientsScreen() {
               <View style={styles.infoRow}>
                 <MaterialIcons name="phone" size={14} color={colors.primary} />
                 <Text style={[styles.phoneText, { color: colors.subtext }]}>
-                  {item.phone || t.clients.noPhone}
+                  {realPhone(item.phone) || t.clients.noPhone}
                 </Text>
               </View>
             </View>
@@ -371,6 +324,96 @@ export default function ClientsScreen() {
           </TouchableOpacity>
         )}
       />
+
+      <Modal
+        visible={formVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={closeForm}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={styles.overlay}
+        >
+          <Pressable style={StyleSheet.absoluteFill} onPress={closeForm} />
+            <View
+              style={[
+                styles.form,
+                styles.modalForm,
+                { backgroundColor: colors.card, borderColor: colors.border },
+              ]}
+            >
+              <Text style={[styles.sectionLabel, { color: colors.subtext }]}>
+                {editing ? t.clients.editInfo : t.clients.newClient}
+              </Text>
+
+              <TextInput
+                placeholder={t.clients.fullName}
+                placeholderTextColor={colors.subtext + "80"}
+                value={name}
+                onChangeText={setName}
+                style={[
+                  styles.input,
+                  { borderColor: colors.border, color: colors.text },
+                ]}
+              />
+              <TextInput
+                placeholder={t.clients.phone}
+                placeholderTextColor={colors.subtext + "80"}
+                value={phone}
+                onChangeText={setPhone}
+                keyboardType="phone-pad"
+                style={[
+                  styles.input,
+                  { borderColor: colors.border, color: colors.text },
+                ]}
+              />
+              <TextInput
+                placeholder={t.clients.observations}
+                placeholderTextColor={colors.subtext + "80"}
+                value={notes}
+                onChangeText={setNotes}
+                multiline
+                numberOfLines={2}
+                style={[
+                  styles.input,
+                  styles.textArea,
+                  { borderColor: colors.border, color: colors.text },
+                ]}
+              />
+
+              {!!formError && (
+                <Text style={[styles.formError, { color: colors.danger }]}>
+                  {formError}
+                </Text>
+              )}
+
+              <View style={styles.actionRow}>
+                <TouchableOpacity
+                  activeOpacity={0.8}
+                  style={[
+                    styles.submitBtn,
+                    { backgroundColor: colors.primary },
+                  ]}
+                  onPress={handleSubmit}
+                >
+                  <Text style={styles.submitBtnText}>
+                    {editing ? t.clients.saveChanges : t.clients.registerClient}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={closeForm}
+                  style={[styles.cancelBtn, { borderColor: colors.border }]}
+                >
+                  <Text style={[styles.cancelBtnText, { color: colors.subtext }]}>
+                    {t.clients.cancel}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+        </KeyboardAvoidingView>
+      </Modal>
 
       <ClientProfileModal
         client={selectedClientForProfile}
@@ -412,6 +455,29 @@ const styles = StyleSheet.create({
   badgeText: {
     fontSize: 14,
     fontWeight: "700",
+  },
+  newClientBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    padding: 14,
+    borderRadius: 10,
+    marginBottom: 20,
+  },
+  overlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    justifyContent: "center",
+    padding: 20,
+  },
+  formError: {
+    fontSize: 13,
+    fontWeight: "600",
+    marginBottom: 8,
+  },
+  modalForm: {
+    marginBottom: 0,
   },
   form: {
     borderRadius: 16,

@@ -1,3 +1,4 @@
+import { isStillPending } from "@/src/application/utils/appointmentTime";
 import { getErrorMessage } from "@/src/application/errors/getErrorMessage";
 import { AppointmentService } from "@/src/application/services/AppointmentService";
 import { ClientService } from "@/src/application/services/ClientService";
@@ -94,11 +95,12 @@ export function useStatistics() {
         ]);
 
         // Status counts
+        // Nothing marks attended appointments "completed": a pending one whose
+        // time has passed counts as attended, not as pending.
+        const now = new Date();
+        const pending = appointments.filter((a) => isStillPending(a, now)).length;
         const completed = appointments.filter(
-          (a) => a.status === "completed",
-        ).length;
-        const pending = appointments.filter(
-          (a) => a.status === "pending",
+          (a) => a.status === "completed" || (a.status === "pending" && !isStillPending(a, now)),
         ).length;
         const cancelled = appointments.filter(
           (a) => a.status === "cancelled",

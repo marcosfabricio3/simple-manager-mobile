@@ -169,7 +169,7 @@ export class AppointmentService {
     const client: Client = {
       id: generateId(),
       name: clientName.trim(),
-      phone: clientPhone.trim() || "Sin teléfono",
+      phone: clientPhone.trim(),
       createdAt: now,
       updatedAt: now,
       isDeleted: false,
@@ -197,8 +197,15 @@ export class AppointmentService {
       isDeleted: false,
     };
 
-    // 3. Persist atomically (the whole series, if it repeats)
-    const created = await this.saveWithRecurrence(appointment, serviceIds, recurrence);
+    // 3. Persist atomically (the whole series, if it repeats). The client was
+    //    saved first, so if this fails remove it: no client without appointments.
+    let created: Appointment[];
+    try {
+      created = await this.saveWithRecurrence(appointment, serviceIds, recurrence);
+    } catch (error) {
+      await this.clientRepo.softDelete(client.id);
+      throw error;
+    }
 
     // 4. Schedule Notifications
     await this.scheduleNearestReminders(created, client.name);

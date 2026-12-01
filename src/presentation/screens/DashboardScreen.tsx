@@ -1,4 +1,5 @@
-import { AppState, ColorValue, KeyboardAvoidingView, ScrollView, StyleSheet, Text, TouchableOpacity, View, RefreshControl, StatusBar, Platform, FlatList } from "react-native";
+import { AppState, StyleSheet, Text, TouchableOpacity, View, RefreshControl, StatusBar, FlatList } from "react-native";
+import { appointmentEnd, isStillPending } from "@/src/application/utils/appointmentTime";
 import { Feather } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useMemo, useCallback, useState, useEffect } from "react";
@@ -13,6 +14,70 @@ import { AppointmentService } from "@/src/application/services/AppointmentServic
 import { AppointmentWithDetails } from "@/src/domain/entities/Appointment";
 import { EmptyState } from "@/src/presentation/components/EmptyState";
 import Animated, { FadeInDown } from "react-native-reanimated";
+
+/** Outside DashboardScreen so it is not re-created (and re-animated) on every render. */
+function MetricCard({
+  title,
+  value,
+  icon,
+  color,
+  index,
+  isActive,
+  onPress,
+  colors,
+}: {
+  title: string;
+  value: string | number;
+  icon: keyof typeof Feather.glyphMap;
+  color: string;
+  index: number;
+  isActive?: boolean;
+  onPress: () => void;
+  colors: (typeof Colors)["light"];
+}) {
+  return (
+    <TouchableOpacity
+      activeOpacity={0.7}
+      onPress={onPress}
+      style={{ flex: 1 }}
+    >
+      <Animated.View
+        entering={FadeInDown.delay(index * 100).duration(500)}
+        style={[
+          styles.metricCard,
+          { backgroundColor: colors.card, borderColor: colors.border },
+          isActive && {
+            borderColor: color,
+            shadowColor: color,
+            shadowOffset: { width: 0, height: 2 },
+            shadowOpacity: 0.4,
+            shadowRadius: 5,
+            elevation: 4,
+            borderWidth: 1.5,
+          },
+        ]}
+      >
+        <View style={[styles.iconBox, { backgroundColor: color + "15" }]}>
+          <Feather name={icon} size={16} color={color} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text
+            style={[styles.metricLabel, { color: colors.subtext }, isActive && { color: color }]}
+            numberOfLines={1}
+          >
+            {title}
+          </Text>
+          <Text
+            style={[styles.metricValue, { color: colors.text }]}
+            numberOfLines={1}
+          >
+            {value}
+          </Text>
+        </View>
+      </Animated.View>
+    </TouchableOpacity>
+  );
+}
 
 export default function DashboardScreen() {
   const [selectedDate, setSelectedDate] = useState(new Date());
@@ -62,13 +127,7 @@ export default function DashboardScreen() {
   const colors = Colors[theme];
 
   const { stats, displayAppointments, displayDateLabel } = useMemo(() => {
-    // Pending = not cancelled and not over yet. Nothing marks attended or paid
-    // appointments as "completed", so status alone would keep them pending forever.
-    const pending = todayAppointments.filter(
-      (a) =>
-        a.status === "pending" &&
-        new Date(new Date(a.date).getTime() + a.durationMinutes * 60000) >= now,
-    );
+    const pending = todayAppointments.filter((a) => isStillPending(a, now));
     const cancelled = todayAppointments.filter((a) => a.status === "cancelled");
 
     let filtered = todayAppointments;
@@ -96,13 +155,12 @@ export default function DashboardScreen() {
     }
 
     const nextToday = todayAppointments
-      .filter((a) => a.status === "pending" && new Date(new Date(a.date).getTime() + a.durationMinutes * 60000) > now)
+      .filter((a) => isStillPending(a, now))
       .sort((a, b) => a.date.localeCompare(b.date))[0];
 
     const mapped = filtered
       .map((a) => {
-        const endTime = new Date(new Date(a.date).getTime() + a.durationMinutes * 60000);
-        return { ...a, isPast: endTime < now };
+        return { ...a, isPast: appointmentEnd(a) < now };
       })
       .sort((a, b) => a.date.localeCompare(b.date));
 
@@ -117,65 +175,6 @@ export default function DashboardScreen() {
       displayDateLabel: label,
     };
   }, [todayAppointments, t, activeFilter, nextAppointment, selectedDate, language, now]);
-
-  const MetricCard = ({
-    title,
-    value,
-    icon,
-    color,
-    index,
-    isActive,
-    onPress,
-  }: {
-    title: string;
-    value: string | number;
-    icon: keyof typeof Feather.glyphMap;
-    color: string;
-    index: number;
-    isActive?: boolean;
-    onPress: () => void;
-  }) => (
-    <TouchableOpacity
-      activeOpacity={0.7}
-      onPress={onPress}
-      style={{ flex: 1 }}
-    >
-      <Animated.View
-        entering={FadeInDown.delay(index * 100).duration(500)}
-        style={[
-          styles.metricCard,
-          { backgroundColor: colors.card, borderColor: colors.border },
-          isActive && {
-            borderColor: color,
-            shadowColor: color,
-            shadowOffset: { width: 0, height: 2 },
-            shadowOpacity: 0.4,
-            shadowRadius: 5,
-            elevation: 4,
-            borderWidth: 1.5,
-          },
-        ]}
-      >
-        <View style={[styles.iconBox, { backgroundColor: color + "15" }]}>
-          <Feather name={icon} size={16} color={color} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text
-            style={[styles.metricLabel, { color: colors.subtext }, isActive && { color: color }]}
-            numberOfLines={1}
-          >
-            {title}
-          </Text>
-          <Text
-            style={[styles.metricValue, { color: colors.text }]}
-            numberOfLines={1}
-          >
-            {value}
-          </Text>
-        </View>
-      </Animated.View>
-    </TouchableOpacity>
-  );
 
   const changeDay = (offset: number) => {
     const next = new Date(selectedDate);
@@ -242,6 +241,7 @@ export default function DashboardScreen() {
                   icon="calendar"
                   color={colors.primary}
                   isActive={false} // Jumps back to today
+                  colors={colors}
                   onPress={() => {
                     setSelectedDate(new Date());
                     setActiveFilter("none");
@@ -254,6 +254,7 @@ export default function DashboardScreen() {
                   icon="clock"
                   color={colors.warning}
                   isActive={activeFilter === "pending"}
+                  colors={colors}
                   onPress={() => setActiveFilter(activeFilter === "pending" ? "none" : "pending")}
                 />
               </View>
@@ -265,6 +266,7 @@ export default function DashboardScreen() {
                   icon="slash"
                   color={colors.danger}
                   isActive={activeFilter === "cancelled"}
+                  colors={colors}
                   onPress={() => setActiveFilter(activeFilter === "cancelled" ? "none" : "cancelled")}
                 />
                 <MetricCard
@@ -274,6 +276,7 @@ export default function DashboardScreen() {
                   icon="user"
                   color={colors.secondary}
                   isActive={activeFilter === "next"}
+                  colors={colors}
                   onPress={() => setActiveFilter(activeFilter === "next" ? "none" : "next")}
                 />
               </View>

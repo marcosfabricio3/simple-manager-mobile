@@ -2,7 +2,7 @@
   "expo": {
     "name": "Simple Manager",
     "slug": "simple-manager",
-    "version": "1.1.2",
+    "version": "1.1.3",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "simplemanager",
@@ -53,9 +53,7 @@
         "projectId": "c79f2694-1a7d-4a58-81d6-2a7948edb679"
       }
     },
-    "runtimeVersion": {
-      "policy": "appVersion"
-    },
+    "runtimeVersion": "1.1.2",
     "updates": {
       "url": "https://u.expo.dev/c79f2694-1a7d-4a58-81d6-2a7948edb679"
     }

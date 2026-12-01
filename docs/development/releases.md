@@ -15,7 +15,7 @@
 
 ## Cambios nativos (nueva dependencia nativa o SDK)
 Usar el tag `v1.2.0-native`: además de la OTA genera un APK nuevo que el cliente debe reinstalar.
-Cambiar la versión (`runtimeVersion` sigue a `version`) hace que un APK viejo no reciba OTAs incompatibles.
+`runtimeVersion` en `app.json` es un valor fijo (hoy `"1.1.2"`): NO sigue a `version`. Solo se cambia cuando hay cambios nativos, junto con un APK nuevo; así los APK viejos no reciben OTAs incompatibles y los demás reciben todas.
 
 ## Rollback
 `eas update:republish` de la actualización anterior.
